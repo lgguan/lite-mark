@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LiteMark</title>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- Immersive Titlebar + Tab Strip -->
+      <header id="titlebar" class="titlebar">
+        <div class="titlebar-brand" data-tauri-drag-region title="LiteMark">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+            <path d="M7 15V9l3.5 4L14 9v6"></path>
+            <path d="M17.5 10v5m-1.8-1.8L17.5 15l1.8-1.8"></path>
+          </svg>
+        </div>
+
+        <div id="tabs-container" class="tabs-container" role="tablist" title="双击空白处新建标签页" data-i18n-tooltip="titlebar.tabsTooltip"></div>
+
+        <div class="tab-actions">
+          <button id="btn-new-tab" class="icon-btn" title="新建标签页 (Ctrl+N)" data-i18n-tooltip="titlebar.newTab">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M7.75 2a.75.75 0 0 1 .75.75V7h4.25a.75.75 0 0 1 0 1.5H8.5v4.25a.75.75 0 0 1-1.5 0V8.5H2.75a.75.75 0 0 1 0-1.5H7V2.75A.75.75 0 0 1 7.75 2Z"/></svg>
+          </button>
+          <button id="btn-recent-files" class="icon-btn" title="最近打开的文件" data-i18n-tooltip="titlebar.recentFiles">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M4.427 6.427a.75.75 0 0 1 1.06 0L8 8.94l2.513-2.513a.75.75 0 1 1 1.06 1.06l-3.043 3.044a.75.75 0 0 1-1.06 0L4.427 7.487a.75.75 0 0 1 0-1.06Z"/></svg>
+          </button>
+        </div>
+
+        <div id="titlebar-drag-spacer" class="titlebar-drag-spacer" data-tauri-drag-region title="按住拖拽窗口" data-i18n-tooltip="titlebar.dragSpacer"></div>
+
+        <div class="titlebar-tools">
+          <button id="btn-compare-mode" class="icon-btn" title="双文件分屏对比 (Ctrl+\)" data-i18n-tooltip="titlebar.compare">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="1.25" y="2.25" width="5.5" height="11.5" rx="1"/>
+              <rect x="9.25" y="2.25" width="5.5" height="11.5" rx="1"/>
+              <path d="M3 5.5h2M3 8h2M3 10.5h1.5M11 5.5h2M11 8h2M11 10.5h1.5"/>
+            </svg>
+          </button>
+          <button id="btn-theme" class="icon-btn" title="切换浅色/深色主题" data-i18n-tooltip="titlebar.themeLight"></button>
+          <button id="btn-settings" class="icon-btn" title="设置 (Ctrl+,)" data-i18n-tooltip="titlebar.settings">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M8 0a8.2 8.2 0 0 1 .701.031C9.444.095 9.99.645 10.16 1.29l.288 1.107c.018.066.079.158.212.224.231.114.454.243.668.386.123.082.233.09.299.071l1.103-.303c.644-.176 1.392.021 1.82.63.27.385.506.792.704 1.218.315.675.111 1.422-.364 1.891l-.814.806c-.049.048-.098.147-.088.294.016.257.016.515 0 .772-.01.147.039.246.088.294l.814.806c.475.469.679 1.216.364 1.891a7.977 7.977 0 0 1-.704 1.217c-.428.61-1.176.807-1.82.63l-1.102-.302c-.067-.019-.177-.011-.3.071a5.909 5.909 0 0 1-.668.386c-.133.066-.194.158-.211.224l-.29 1.106c-.168.646-.715 1.196-1.458 1.26a8.006 8.006 0 0 1-1.402 0c-.743-.064-1.289-.614-1.458-1.26l-.289-1.106c-.018-.066-.079-.158-.212-.224a5.738 5.738 0 0 1-.668-.386c-.123-.082-.233-.09-.299-.071l-1.103.303c-.644.176-1.392-.021-1.82-.63a8.12 8.12 0 0 1-.704-1.218c-.315-.675-.111-1.422.363-1.891l.815-.806c.05-.048.098-.147.088-.294a6.214 6.214 0 0 1 0-.772c.01-.147-.039-.246-.088-.294l-.815-.806C.635 6.045.431 5.298.746 4.623a7.92 7.92 0 0 1 .704-1.217c.428-.61 1.176-.807 1.82-.63l1.102.302c.067.019.177.011.3-.071.214-.143.437-.272.668-.386.133-.066.194-.158.211-.224l.29-1.106C6.009.645 6.556.095 7.299.03 7.532.01 7.766 0 8 0Zm-.571 1.525c-.036.003-.108.036-.137.146l-.289 1.105c-.147.561-.549.967-.998 1.189-.173.086-.34.183-.5.29-.417.278-.97.423-1.529.27l-1.103-.303c-.109-.03-.175.016-.195.045-.22.312-.412.644-.573.99-.014.031-.021.11.059.19l.815.806c.411.406.562.957.53 1.456a4.709 4.709 0 0 0 0 .582c.032.499-.119 1.05-.53 1.456l-.815.806c-.081.08-.073.159-.059.19.162.346.353.677.573.989.02.03.085.076.195.046l1.102-.303c.56-.153 1.113-.008 1.53.27.161.107.328.204.501.29.447.222.85.629.997 1.189l.289 1.105c.029.109.101.143.137.146a6.6 6.6 0 0 0 1.142 0c.036-.003.108-.036.137-.146l.289-1.105c.147-.561.549-.967.998-1.189.173-.086.34-.183.5-.29.417-.278.97-.423 1.529-.27l1.103.303c.109.029.175-.016.195-.045.22-.313.411-.644.573-.99.014-.031.021-.11-.059-.19l-.815-.806c-.411-.406-.562-.957-.53-1.456a4.709 4.709 0 0 0 0-.582c-.032-.499.119-1.05.53-1.456l.815-.806c.081-.08.073-.159.059-.19a6.464 6.464 0 0 0-.573-.989c-.02-.03-.085-.076-.195-.046l-1.102.303c-.56.153-1.113.008-1.53-.27a4.44 4.44 0 0 0-.501-.29c-.447-.222-.85-.629-.997-1.189l-.289-1.105c-.029-.11-.101-.143-.137-.146a6.6 6.6 0 0 0-1.142 0ZM11 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM9.5 8a1.5 1.5 0 1 0-3 0 1.5 1.5 0 0 0 3 0Z"/></svg>
+          </button>
+        </div>
+
+        <div class="window-controls">
+          <button id="btn-win-min" class="win-btn" title="最小化" data-i18n-tooltip="titlebar.minimize">
+            <svg viewBox="0 0 12 12" width="10" height="10"><rect x="1" y="5.5" width="10" height="1" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-win-max" class="win-btn" title="最大化 / 还原" data-i18n-tooltip="titlebar.maximize">
+            <svg viewBox="0 0 12 12" width="10" height="10"><rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button id="btn-win-close" class="win-btn win-close" title="关闭窗口" data-i18n-tooltip="titlebar.close">
+            <svg viewBox="0 0 12 12" width="10" height="10"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Compact Formatting & Action Toolbar -->
+      <nav id="toolbar" class="toolbar" aria-label="编辑器工具栏" data-i18n-aria="toolbar.aria">
+        <div class="toolbar-left">
+        <div class="toolbar-group">
+          <button data-cmd="file:open" class="tb-icon-btn" title="打开文件 (Ctrl+O)" data-i18n-tooltip="toolbar.open" aria-label="打开文件">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M1.75 2A1.75 1.75 0 0 0 0 3.75v8.5C0 13.216.784 14 1.75 14h12.5A1.75 1.75 0 0 0 16 12.25v-6.5A1.75 1.75 0 0 0 14.25 4H7.5L6.293 2.793A1 1 0 0 0 5.586 2.5H1.75Zm0 1.5h3.836l1.207 1.207a1 1 0 0 0 .707.293h6.75a.25.25 0 0 1 .25.25v6.5a.25.25 0 0 1-.25.25H1.75a.25.25 0 0 1-.25-.25v-8.5a.25.25 0 0 1 .25-.25Z"/></svg>
+          </button>
+          <button data-cmd="file:save" class="tb-icon-btn" title="保存 (Ctrl+S)" data-i18n-tooltip="toolbar.save" aria-label="保存">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M2 1.75C2 .784 2.784 0 3.75 0h6.586c.464 0 .909.184 1.237.513l2.914 2.914c.329.328.513.773.513 1.237v9.586A1.75 1.75 0 0 1 13.25 16h-9.5A1.75 1.75 0 0 1 2 14.25Zm1.75-.25a.25.25 0 0 0-.25.25v12.5c0 .138.112.25.25.25h9.5a.25.25 0 0 0 .25-.25V6h-2.75A1.75 1.75 0 0 1 9 4.25V1.5Zm6.75.062V4.25c0 .138.112.25.25.25h2.688l-.011-.013-2.914-2.914-.013-.011ZM5.5 9.25A.75.75 0 0 1 6.25 8.5h3.5a.75.75 0 0 1 0 1.5h-3.5a.75.75 0 0 1-.75-.75Zm0 2.5A.75.75 0 0 1 6.25 11h3.5a.75.75 0 0 1 0 1.5h-3.5a.75.75 0 0 1-.75-.75Z"/></svg>
+          </button>
+          <div class="dropdown">
+            <button id="btn-export-menu" class="tb-icon-btn tb-dropdown-btn" title="导出文档" data-i18n-tooltip="toolbar.export" aria-label="导出文档">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M2.75 14A1.75 1.75 0 0 1 1 12.25v-2.5a.75.75 0 0 1 1.5 0v2.5c0 .138.112.25.25.25h10.5a.25.25 0 0 0 .25-.25v-2.5a.75.75 0 0 1 1.5 0v2.5A1.75 1.75 0 0 1 13.25 14Z"/><path d="M11.78 4.72a.749.749 0 0 1-1.06 1.06L8.75 3.811V9.5a.75.75 0 0 1-1.5 0V3.811L5.28 5.78a.749.749 0 1 1-1.06-1.06l3.25-3.25a.749.749 0 0 1 1.06 0l3.25 3.25Z"/></svg>
+              <span class="tb-caret">▾</span>
+            </button>
+            <div id="export-menu" class="dropdown-menu hidden">
+              <button data-cmd="export:html" data-i18n="toolbar.exportHtml">导出单文件 HTML...</button>
+              <button data-cmd="export:pdf" data-i18n="toolbar.exportPdf">导出矢量 PDF...</button>
+              <button data-cmd="export:png" data-i18n="toolbar.exportPng">导出长图 PNG...</button>
+            </div>
+          </div>
+          <button data-cmd="edit:undo" class="tb-icon-btn" title="撤销 (Ctrl+Z)" data-i18n-tooltip="toolbar.undo">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M1.25 4.75a.75.75 0 0 1 .75-.75h3.5a.75.75 0 0 1 0 1.5H3.56l1.72 1.72a4.75 4.75 0 1 1 0 6.72.75.75 0 1 1 1.06-1.061 3.25 3.25 0 1 0 0-4.596L4.62 9.999h.88a.75.75 0 0 1 0 1.5H2a.75.75 0 0 1-.75-.75Z" transform="scale(1,-1) translate(0,-16)"/></svg>
+          </button>
+          <button data-cmd="edit:redo" class="tb-icon-btn" title="重做 (Ctrl+Y)" data-i18n-tooltip="toolbar.redo">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M14.75 4.75a.75.75 0 0 0-.75-.75h-3.5a.75.75 0 0 0 0 1.5h1.94l-1.72 1.72a4.75 4.75 0 1 0 0 6.72.75.75 0 1 0-1.06-1.061 3.25 3.25 0 1 1 0-4.596l1.72 1.72h-.88a.75.75 0 0 0 0 1.5H14a.75.75 0 0 0 .75-.75Z" transform="scale(1,-1) translate(0,-16)"/></svg>
+          </button>
+          <button data-cmd="edit:find" class="tb-icon-btn" title="查找与替换 (Ctrl+F)" data-i18n-tooltip="toolbar.find">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M10.68 11.74a6 6 0 0 1-7.922-8.982 6 6 0 0 1 8.982 7.922l3.04 3.04a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215ZM11.5 7a4.499 4.499 0 1 0-8.997 0A4.499 4.499 0 0 0 11.5 7Z"/></svg>
+          </button>
+        </div>
+
+        <span class="tb-sep"></span>
+
+        <div class="toolbar-group">
+          <div class="dropdown">
+            <button class="tb-btn" data-dropdown="heading-menu" title="标题级别" data-i18n-tooltip="toolbar.heading">H ▾</button>
+            <div id="heading-menu" class="dropdown-menu hidden">
+              <button data-cmd="fmt:h1" data-i18n="toolbar.h1">H1 一级标题</button>
+              <button data-cmd="fmt:h2" data-i18n="toolbar.h2">H2 二级标题</button>
+              <button data-cmd="fmt:h3" data-i18n="toolbar.h3">H3 三级标题</button>
+              <button data-cmd="fmt:h4" data-i18n="toolbar.h4">H4 四级标题</button>
+              <button data-cmd="fmt:h5" data-i18n="toolbar.h5">H5 五级标题</button>
+              <button data-cmd="fmt:h6" data-i18n="toolbar.h6">H6 六级标题</button>
+              <button data-cmd="fmt:h0" data-i18n="toolbar.paragraph">正文段落</button>
+            </div>
+          </div>
+          <button data-cmd="fmt:bold" class="tb-icon-btn" title="加粗 (Ctrl+B)" data-i18n-tooltip="toolbar.bold"><b>B</b></button>
+          <button data-cmd="fmt:italic" class="tb-icon-btn" title="斜体 (Ctrl+I)" data-i18n-tooltip="toolbar.italic"><i>I</i></button>
+          <button data-cmd="fmt:underline" class="tb-icon-btn" title="下划线 &lt;u&gt;" data-i18n-tooltip="toolbar.underline"><u>U</u></button>
+          <button data-cmd="fmt:highlight" class="tb-icon-btn" title="高亮 ==text== (Ctrl+Shift+H)" data-i18n-tooltip="toolbar.highlight"><mark>H</mark></button>
+          <button data-cmd="fmt:strike" class="tb-icon-btn" title="删除线 ~~text~~ (Alt+Shift+S)" data-i18n-tooltip="toolbar.strike"><s>S</s></button>
+          <button data-cmd="fmt:sup" class="tb-icon-btn" title="上标 ^sup^" data-i18n-tooltip="toolbar.sup">x<sup>2</sup></button>
+          <button data-cmd="fmt:sub" class="tb-icon-btn" title="下标 ~sub~" data-i18n-tooltip="toolbar.sub">x<sub>2</sub></button>
+          <button data-cmd="fmt:code" class="tb-icon-btn" title="行内代码 (Ctrl+E)" data-i18n-tooltip="toolbar.code">` `</button>
+          <button data-cmd="fmt:link" class="tb-icon-btn" title="插入链接 (Ctrl+K)" data-i18n-tooltip="toolbar.link">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="m7.775 3.275 1.25-1.25a3.5 3.5 0 1 1 4.95 4.95l-2.5 2.5a3.5 3.5 0 0 1-4.95 0 .751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018 1.998 1.998 0 0 0 2.83 0l2.5-2.5a2.002 2.002 0 0 0-2.83-2.83l-1.25 1.25a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042Zm-4.69 9.64a1.998 1.998 0 0 0 2.83 0l1.25-1.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042l-1.25 1.25a3.5 3.5 0 1 1-4.95-4.95l2.5-2.5a3.5 3.5 0 0 1 4.95 0 .751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018 1.998 1.998 0 0 0-2.83 0l-2.5 2.5a1.998 1.998 0 0 0 0 2.83Z"/></svg>
+          </button>
+          <button data-cmd="fmt:image" class="tb-icon-btn" title="插入图片" data-i18n-tooltip="toolbar.image">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M1.75 2.5a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25h.94a.76.76 0 0 1 .03-.03l6.077-6.078a1.75 1.75 0 0 1 2.412-.06L14.5 10.31V2.75a.25.25 0 0 0-.25-.25Zm12.5 11H4.81l5.048-5.047a.25.25 0 0 1 .344-.009l4.298 3.889v.917a.25.25 0 0 1-.25.25Zm-12.5 1.5A1.75 1.75 0 0 1 0 13.25V2.75C0 1.784.784 1 1.75 1h12.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 14.25 15ZM4.5 6.5a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0Z"/></svg>
+          </button>
+          <button data-cmd="fmt:clear" class="tb-icon-btn" title="清除行内格式" data-i18n-tooltip="toolbar.clear">T<sub>×</sub></button>
+        </div>
+
+        <span class="tb-sep"></span>
+
+        <div class="toolbar-group">
+          <button data-cmd="fmt:ul" class="tb-btn tb-compact-btn" title="无序列表" data-i18n-tooltip="toolbar.ulTitle">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M5.75 2.5h8.5a.75.75 0 0 1 0 1.5h-8.5a.75.75 0 0 1 0-1.5Zm0 5h8.5a.75.75 0 0 1 0 1.5h-8.5a.75.75 0 0 1 0-1.5Zm0 5h8.5a.75.75 0 0 1 0 1.5h-8.5a.75.75 0 0 1 0-1.5ZM2 14a1 1 0 1 1 0-2 1 1 0 0 1 0 2Zm1-6a1 1 0 1 1-2 0 1 1 0 0 1 2 0ZM2 4a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg>
+            <span class="tb-label" data-i18n="toolbar.ulLabel">列表</span>
+          </button>
+          <button data-cmd="fmt:ol" class="tb-btn tb-compact-btn" title="有序列表" data-i18n-tooltip="toolbar.olTitle">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M5 3.25a.75.75 0 0 1 .75-.75h8.5a.75.75 0 0 1 0 1.5h-8.5A.75.75 0 0 1 5 3.25Zm0 5a.75.75 0 0 1 .75-.75h8.5a.75.75 0 0 1 0 1.5h-8.5A.75.75 0 0 1 5 8.25Zm0 5a.75.75 0 0 1 .75-.75h8.5a.75.75 0 0 1 0 1.5h-8.5a.75.75 0 0 1-.75-.75ZM1.75 1.5H2.5V5h1v1H1V5h.75V2.5H1v-1ZM1 8h1.5a.5.5 0 0 1 0 1H1v1h1.5a.5.5 0 0 1 0 1H1v1h2v-4H1Z"/></svg>
+            <span class="tb-label" data-i18n="toolbar.olLabel">序号</span>
+          </button>
+          <button data-cmd="fmt:task" class="tb-btn tb-compact-btn" title="任务列表 (Ctrl+Shift+L)" data-i18n-tooltip="toolbar.taskTitle">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M2.5 1.75v12.5c0 .414.336.75.75.75h9.5a.75.75 0 0 0 .75-.75V1.75a.75.75 0 0 0-.75-.75h-9.5a.75.75 0 0 0-.75.75ZM1 1.75C1 .784 1.784 0 2.75 0h10.5C14.216 0 15 .784 15 1.75v12.5A1.75 1.75 0 0 1 13.25 16H2.75A1.75 1.75 0 0 1 1 14.25Zm10.78 4.53-4.5 4.5a.75.75 0 0 1-1.06 0l-2-2a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018L6.75 9.19l3.97-3.97a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042Z"/></svg>
+            <span class="tb-label" data-i18n="toolbar.taskLabel">任务</span>
+          </button>
+          <button data-cmd="fmt:quote" class="tb-btn tb-compact-btn" title="引用" data-i18n-tooltip="toolbar.quoteTitle">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M1.75 2.5h10.5a.75.75 0 0 1 0 1.5H1.75a.75.75 0 0 1 0-1.5Zm4 5h8.5a.75.75 0 0 1 0 1.5h-8.5a.75.75 0 0 1 0-1.5Zm0 5h8.5a.75.75 0 0 1 0 1.5h-8.5a.75.75 0 0 1 0-1.5ZM2.5 7.75v5a.75.75 0 0 1-1.5 0v-5a.75.75 0 0 1 1.5 0Z"/></svg>
+            <span class="tb-label" data-i18n="toolbar.quoteLabel">引用</span>
+          </button>
+          <button data-cmd="fmt:codeblock" class="tb-icon-btn" title="代码块 (Ctrl+Shift+C)" data-i18n-tooltip="toolbar.codeblock">{ }</button>
+          <button data-cmd="fmt:hr" class="tb-icon-btn" title="分隔线 (---)" data-i18n-tooltip="toolbar.hr">—</button>
+          <button data-cmd="edit:indent" class="tb-icon-btn" title="增加缩进 (Tab)" data-i18n-tooltip="toolbar.indent">⇥</button>
+          <button data-cmd="edit:outdent" class="tb-icon-btn" title="减少缩进 (Shift+Tab)" data-i18n-tooltip="toolbar.outdent">⇤</button>
+          <div class="dropdown">
+            <button class="tb-btn tb-compact-btn" data-dropdown="insert-menu" title="插入扩展块" data-i18n-tooltip="toolbar.insertTitle">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M7.75 2a.75.75 0 0 1 .75.75V7h4.25a.75.75 0 0 1 0 1.5H8.5v4.25a.75.75 0 0 1-1.5 0V8.5H2.75a.75.75 0 0 1 0-1.5H7V2.75A.75.75 0 0 1 7.75 2Z"/></svg>
+              <span class="tb-label" data-i18n="toolbar.insertLabel">扩展</span><span class="tb-caret">▾</span>
+            </button>
+            <div id="insert-menu" class="dropdown-menu hidden">
+              <button data-cmd="fmt:toc-marker" data-i18n="toolbar.tocMarker">插入动态目录 ([TOC])</button>
+              <button data-cmd="fmt:toc-static" data-i18n="toolbar.tocStatic">生成静态目录列表 (Markdown)</button>
+              <button data-cmd="fmt:frontmatter" data-i18n="toolbar.frontmatter">插入 YAML Front Matter</button>
+              <button data-cmd="fmt:details" data-i18n="toolbar.details">插入折叠详情块 (&lt;details&gt;)</button>
+              <hr />
+              <button data-cmd="fmt:math" data-i18n="toolbar.math">数学公式块 ($$)</button>
+              <button data-cmd="fmt:mermaid-flow" data-i18n="toolbar.mermaidFlow">Mermaid 流程图</button>
+              <button data-cmd="fmt:mermaid-seq" data-i18n="toolbar.mermaidSeq">Mermaid 时序图</button>
+              <button data-cmd="fmt:mermaid-gantt" data-i18n="toolbar.mermaidGantt">Mermaid 甘特图</button>
+              <hr />
+              <button data-cmd="fmt:alert-note">Alert: NOTE</button>
+              <button data-cmd="fmt:alert-tip">Alert: TIP</button>
+              <button data-cmd="fmt:alert-important">Alert: IMPORTANT</button>
+              <button data-cmd="fmt:alert-warning">Alert: WARNING</button>
+              <button data-cmd="fmt:alert-caution">Alert: CAUTION</button>
+            </div>
+          </div>
+        </div>
+
+        <span class="tb-sep"></span>
+
+        <div class="toolbar-group">
+          <div class="dropdown">
+            <button class="tb-btn tb-compact-btn" data-dropdown="table-menu" title="表格操作" data-i18n-tooltip="toolbar.tableTitle">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M0 1.75C0 .784.784 0 1.75 0h12.5C15.216 0 16 .784 16 1.75v12.5A1.75 1.75 0 0 1 14.25 16H1.75A1.75 1.75 0 0 1 0 14.25ZM6.5 6.5v8h7.75a.25.25 0 0 0 .25-.25V6.5Zm8-1.5V1.75a.25.25 0 0 0-.25-.25H6.5V5Zm-13 1.5v7.75c0 .138.112.25.25.25H5v-8ZM5 5V1.5H1.75a.25.25 0 0 0-.25.25V5Z"/></svg>
+              <span class="tb-label" data-i18n="toolbar.tableLabel">表格</span><span class="tb-caret">▾</span>
+            </button>
+            <div id="table-menu" class="dropdown-menu hidden">
+              <button data-cmd="table:insert" data-i18n="toolbar.tableInsert">插入表格 (3×3)</button>
+              <button data-cmd="table:format" data-i18n="toolbar.tableFormat">格式化对齐当前表格</button>
+              <button data-cmd="table:align-matrix" data-i18n="toolbar.tableAlignMatrix">设置各列对齐方式...</button>
+              <hr />
+              <button data-cmd="table:row-above" data-i18n="toolbar.tableRowAbove">上方插入行</button>
+              <button data-cmd="table:row-below" data-i18n="toolbar.tableRowBelow">下方插入行</button>
+              <button data-cmd="table:row-delete" data-i18n="toolbar.tableRowDelete">删除当前行</button>
+              <button data-cmd="table:row-align-left" data-i18n="toolbar.tableRowAlignLeft">当前行：全部左对齐</button>
+              <button data-cmd="table:row-align-center" data-i18n="toolbar.tableRowAlignCenter">当前行：全部居中</button>
+              <button data-cmd="table:row-align-right" data-i18n="toolbar.tableRowAlignRight">当前行：全部右对齐</button>
+              <button data-cmd="table:row-align-clear" data-i18n="toolbar.tableRowAlignClear">当前行：清除行内对齐</button>
+              <hr />
+              <button data-cmd="table:col-left" data-i18n="toolbar.tableColLeft">左侧插入列</button>
+              <button data-cmd="table:col-right" data-i18n="toolbar.tableColRight">右侧插入列</button>
+              <button data-cmd="table:col-delete" data-i18n="toolbar.tableColDelete">删除当前列</button>
+              <button data-cmd="table:align-left" data-i18n="toolbar.tableAlignLeft">当前列：左对齐</button>
+              <button data-cmd="table:align-center" data-i18n="toolbar.tableAlignCenter">当前列：居中对齐</button>
+              <button data-cmd="table:align-right" data-i18n="toolbar.tableAlignRight">当前列：右对齐</button>
+              <hr />
+              <button data-cmd="table:cell-align-left" data-i18n="toolbar.tableCellAlignLeft">当前单元格：左对齐</button>
+              <button data-cmd="table:cell-align-center" data-i18n="toolbar.tableCellAlignCenter">当前单元格：居中</button>
+              <button data-cmd="table:cell-align-right" data-i18n="toolbar.tableCellAlignRight">当前单元格：右对齐</button>
+              <button data-cmd="table:cell-align-clear" data-i18n="toolbar.tableCellAlignClear">当前单元格：跟随列默认</button>
+            </div>
+          </div>
+        </div>
+        </div>
+
+        <div class="toolbar-group toolbar-group-right">
+          <div class="segmented icon-segmented" role="group" aria-label="视图模式">
+            <button data-view="editor" class="seg-icon-btn" title="纯编辑模式" data-i18n-tooltip="toolbar.viewEditor">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M11.013 1.427a1.75 1.75 0 0 1 2.474 0l1.086 1.086a1.75 1.75 0 0 1 0 2.474l-8.61 8.61c-.21.21-.47.364-.756.445l-3.251.93a.75.75 0 0 1-.927-.928l.929-3.25c.081-.286.235-.547.445-.758l8.61-8.61Zm.176 4.823L9.75 4.81l-6.286 6.287a.253.253 0 0 0-.064.108l-.558 1.953 1.953-.558a.253.253 0 0 0 .108-.064Zm1.238-3.763a.25.25 0 0 0-.354 0L10.811 3.75l1.439 1.44 1.263-1.263a.25.25 0 0 0 0-.354Z"/></svg>
+            </button>
+            <button data-view="split" class="seg-icon-btn active" title="左右分栏对比模式" data-i18n-tooltip="toolbar.viewSplit">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M0 2.75C0 1.784.784 1 1.75 1h12.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 14.25 15H1.75A1.75 1.75 0 0 1 0 13.25Zm1.75-.25a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25H7.25V2.5Zm7 0v11h5.5a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25Z"/></svg>
+            </button>
+            <button data-view="preview" class="seg-icon-btn" title="纯预览阅读模式" data-i18n-tooltip="toolbar.viewPreview">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M8 2c1.981 0 3.671.992 4.933 2.078 1.27 1.091 2.187 2.345 2.637 3.023a1.62 1.62 0 0 1 0 1.798c-.45.678-1.367 1.932-2.637 3.023C11.67 13.008 9.981 14 8 14c-1.981 0-3.671-.992-4.933-2.078C1.797 10.83.88 9.576.43 8.898a1.62 1.62 0 0 1 0-1.798c.45-.677 1.367-1.931 2.637-3.022C4.33 2.992 6.019 2 8 2ZM1.679 7.932a.12.12 0 0 0 0 .136c.411.622 1.241 1.75 2.366 2.717C5.176 11.758 6.527 12.5 8 12.5c1.473 0 2.825-.742 3.955-1.715 1.124-.967 1.954-2.096 2.366-2.717a.12.12 0 0 0 0-.136c-.412-.621-1.242-1.75-2.366-2.717C10.824 4.242 9.473 3.5 8 3.5c-1.473 0-2.825.742-3.955 1.715-1.124.967-1.954 2.096-2.366 2.717ZM8 10a2 2 0 1 1-.001-3.999A2 2 0 0 1 8 10Z"/></svg>
+            </button>
+          </div>
+          <button id="btn-toc-toggle" class="icon-btn" title="展开 / 折叠章节导航" data-i18n-tooltip="toolbar.tocToggle">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M2 2.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5Zm2 4a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5Zm0 4a.5.5 0 0 1 .5-.5h9a.5.5 0 0 1 0 1h-9a.5.5 0 0 1-.5-.5Zm-2 4a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5Z"/></svg>
+          </button>
+          <button id="btn-palette" class="icon-btn" title="命令面板 (Ctrl+Shift+P)" data-i18n-tooltip="toolbar.palette">⌘</button>
+        </div>
+      </nav>
+
+      <!-- External File Modification Banner -->
+      <div id="external-banner" class="external-banner hidden">
+        <span id="external-banner-msg" data-i18n="external.default">文件已在外部修改。</span>
+        <div class="external-banner-actions">
+          <button id="btn-reload-external" class="tb-btn tb-accent" data-i18n="external.reload">重新加载</button>
+          <button id="btn-dismiss-external" class="tb-btn" data-i18n="external.dismiss">忽略</button>
+        </div>
+      </div>
+
+      <!-- Main Split Workspace -->
+      <main id="workspace" class="workspace view-split">
+        <div id="primary-pane-wrap" class="primary-pane-wrap">
+          <div id="compare-left-bar" class="compare-bar hidden">
+            <select id="compare-left-select" class="compare-select" title="选择左侧文件" data-i18n-tooltip="compare.leftSelect"></select>
+            <div class="compare-controls">
+              <div class="segmented icon-segmented" role="group" aria-label="左侧视图">
+                <button data-left-mode="editor" class="seg-icon-btn active" title="左侧编辑" data-i18n-tooltip="compare.leftEdit">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M11.013 1.427a1.75 1.75 0 0 1 2.474 0l1.086 1.086a1.75 1.75 0 0 1 0 2.474l-8.61 8.61c-.21.21-.47.364-.756.445l-3.251.93a.75.75 0 0 1-.927-.928l.929-3.25c.081-.286.235-.547.445-.758l8.61-8.61Z"/></svg>
+                </button>
+                <button data-left-mode="preview" class="seg-icon-btn" title="左侧预览" data-i18n-tooltip="compare.leftPreview">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 2c1.981 0 3.671.992 4.933 2.078 1.27 1.091 2.187 2.345 2.637 3.023a1.62 1.62 0 0 1 0 1.798c-.45.678-1.367 1.932-2.637 3.023C11.67 13.008 9.981 14 8 14c-1.981 0-3.671-.992-4.933-2.078C1.797 10.83.88 9.576.43 8.898a1.62 1.62 0 0 1 0-1.798c.45-.677 1.367-1.931 2.637-3.022C4.33 2.992 6.019 2 8 2ZM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="primary-panes-inner">
+            <section id="editor-pane" class="editor-pane"></section>
+            <div id="split-resizer" class="split-resizer" title="拖拽调整分栏宽度" data-i18n-tooltip="workspace.splitResizer"></div>
+            <section id="preview-pane" class="preview-pane">
+              <article id="preview-content" class="markdown-body"></article>
+            </section>
+          </div>
+        </div>
+
+        <div id="compare-resizer" class="split-resizer hidden" title="拖拽调整双文件分屏比例" data-i18n-tooltip="workspace.compareResizer"></div>
+
+        <section id="compare-pane" class="compare-pane hidden">
+          <div class="compare-bar">
+            <select id="compare-right-select" class="compare-select" title="选择右侧对比文件" data-i18n-tooltip="compare.rightSelect"></select>
+            <div class="compare-controls">
+              <button id="btn-compare-open" class="tb-btn" title="打开另一份文件到右侧对比" data-i18n-tooltip="compare.openRight" data-i18n="compare.openBtn">打开</button>
+              <div class="segmented icon-segmented" role="group" aria-label="右侧视图">
+                <button data-right-mode="editor" class="seg-icon-btn" title="右侧编辑" data-i18n-tooltip="compare.rightEdit">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M11.013 1.427a1.75 1.75 0 0 1 2.474 0l1.086 1.086a1.75 1.75 0 0 1 0 2.474l-8.61 8.61c-.21.21-.47.364-.756.445l-3.251.93a.75.75 0 0 1-.927-.928l.929-3.25c.081-.286.235-.547.445-.758l8.61-8.61Z"/></svg>
+                </button>
+                <button data-right-mode="preview" class="seg-icon-btn active" title="右侧预览" data-i18n-tooltip="compare.rightPreview">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M8 2c1.981 0 3.671.992 4.933 2.078 1.27 1.091 2.187 2.345 2.637 3.023a1.62 1.62 0 0 1 0 1.798c-.45.678-1.367 1.932-2.637 3.023C11.67 13.008 9.981 14 8 14c-1.981 0-3.671-.992-4.933-2.078C1.797 10.83.88 9.576.43 8.898a1.62 1.62 0 0 1 0-1.798c.45-.677 1.367-1.931 2.637-3.022C4.33 2.992 6.019 2 8 2ZM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/></svg>
+                </button>
+              </div>
+              <label class="compare-sync-label" title="双屏同步滚动" data-i18n-tooltip="compare.syncTip">
+                <input id="chk-compare-sync" type="checkbox" checked />
+                <span data-i18n="compare.sync">同步</span>
+              </label>
+              <button id="btn-compare-close" class="icon-btn" title="退出分屏对比 (Ctrl+\)" data-i18n-tooltip="compare.close">✕</button>
+            </div>
+          </div>
+          <div class="compare-body">
+            <div id="compare-editor-host" class="editor-pane hidden"></div>
+            <div id="compare-preview-host" class="preview-pane">
+              <article id="compare-preview-content" class="markdown-body"></article>
+            </div>
+          </div>
+        </section>
+
+        <aside id="toc-sidebar" class="toc-sidebar hidden" aria-label="章节目录导航">
+          <div class="toc-header">
+            <span data-i18n="toc.title">章节大纲</span>
+            <button id="btn-toc-collapse" class="icon-btn" title="折叠目录" data-i18n-tooltip="toc.collapse">✕</button>
+          </div>
+          <div id="toc-list" class="toc-list"></div>
+        </aside>
+      </main>
+
+      <!-- Status Bar -->
+      <footer id="status-bar" class="status-bar">
+        <div class="status-left">
+          <span id="status-path" class="status-path" data-i18n="status.untitled">未命名草稿</span>
+        </div>
+        <div class="status-right">
+          <span id="status-cursor">行 1, 列 1</span>
+          <span id="status-stats">0 字符 · 1 行 · 约 1 分钟阅读</span>
+          <button id="btn-eol" class="status-btn" title="点击切换换行符" data-i18n-tooltip="status.eolTip">CRLF</button>
+          <button id="btn-encoding" class="status-btn" title="点击切换保存编码" data-i18n-tooltip="status.encodingTip">UTF-8</button>
+          <button id="btn-cli-setup" class="status-btn" title="安装 lm 命令行快捷方式" data-i18n-tooltip="status.cliTip">CLI: lm</button>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Mouse-Following Floating Quick Toolbar -->
+    <div id="floating-toolbar" class="floating-toolbar hidden" role="toolbar" aria-label="快捷悬浮操作">
+      <div id="floating-selection-group" class="floating-group">
+        <button data-float-cmd="fmt:bold" class="ft-btn" title="加粗" data-i18n-tooltip="float.bold"><b>B</b></button>
+        <button data-float-cmd="fmt:italic" class="ft-btn" title="斜体" data-i18n-tooltip="float.italic"><i>I</i></button>
+        <button data-float-cmd="fmt:highlight" class="ft-btn" title="高亮 ==text==" data-i18n-tooltip="float.highlight"><mark>H</mark></button>
+        <button data-float-cmd="fmt:strike" class="ft-btn" title="删除线 ~~text~~" data-i18n-tooltip="float.strike"><s>S</s></button>
+        <button data-float-cmd="fmt:code" class="ft-btn" title="行内代码" data-i18n-tooltip="float.code">` `</button>
+        <button data-float-cmd="fmt:link" class="ft-btn" title="插入链接" data-i18n-tooltip="float.link">🔗</button>
+        <button data-float-cmd="fmt:quote" class="ft-btn" title="引用块" data-i18n-tooltip="float.quote">❝</button>
+        <button data-float-cmd="fmt:h1" class="ft-btn" title="一级标题" data-i18n-tooltip="float.h1">H1</button>
+        <button data-float-cmd="fmt:h2" class="ft-btn" title="二级标题" data-i18n-tooltip="float.h2">H2</button>
+        <button data-float-cmd="fmt:h3" class="ft-btn" title="三级标题" data-i18n-tooltip="float.h3">H3</button>
+      </div>
+      <div id="floating-table-group" class="floating-group hidden">
+        <span class="ft-sep"></span>
+        <button data-float-cmd="table:format" class="ft-btn" title="格式化表格" data-i18n-tooltip="float.format" data-i18n="float.formatLabel">对齐</button>
+        <button data-float-cmd="table:row-below" class="ft-btn" title="下方插入行" data-i18n-tooltip="float.addRow" data-i18n="float.addRowLabel">+行</button>
+        <button data-float-cmd="table:col-right" class="ft-btn" title="右侧插入列" data-i18n-tooltip="float.addCol" data-i18n="float.addColLabel">+列</button>
+        <button data-float-cmd="table:row-delete" class="ft-btn" title="删除当前行" data-i18n-tooltip="float.delRow" data-i18n="float.delRowLabel">-行</button>
+        <button data-float-cmd="table:col-delete" class="ft-btn" title="删除当前列" data-i18n-tooltip="float.delCol" data-i18n="float.delColLabel">-列</button>
+        <span class="ft-sep"></span>
+        <button data-float-cmd="table:align-left" class="ft-btn" title="当前列左对齐" data-i18n-tooltip="float.colLeft" data-i18n="float.colLeftLabel">⇤左</button>
+        <button data-float-cmd="table:align-center" class="ft-btn" title="当前列居中" data-i18n-tooltip="float.colCenter" data-i18n="float.colCenterLabel">⇹中</button>
+        <button data-float-cmd="table:align-right" class="ft-btn" title="当前列右对齐" data-i18n-tooltip="float.colRight" data-i18n="float.colRightLabel">⇥右</button>
+        <button data-float-cmd="table:align-matrix" class="ft-btn" title="逐列/逐格对齐设置" data-i18n-tooltip="float.alignMatrix">⚙</button>
+      </div>
+    </div>
+
+    <!-- Command Palette Modal -->
+    <div id="palette-overlay" class="modal-overlay hidden">
+      <div class="palette-box">
+        <input id="palette-input" type="text" placeholder="输入命令名称或快捷键搜索 (如：高亮、表格、导出 PDF)..." data-i18n-placeholder="palette.placeholder" />
+        <ul id="palette-list" class="palette-list"></ul>
+      </div>
+    </div>
+
+    <!-- Recent Files Modal -->
+    <div id="recent-overlay" class="modal-overlay hidden">
+      <div class="palette-box">
+        <div class="modal-header">
+          <span data-i18n="recent.title">最近打开的文件</span>
+          <button id="btn-close-recent" class="icon-btn">✕</button>
+        </div>
+        <ul id="recent-list" class="palette-list"></ul>
+      </div>
+    </div>
+
+    <!-- Export Options Modal -->
+    <div id="export-modal" class="modal-overlay hidden">
+      <div class="dialog-box">
+        <h3 id="export-modal-title" data-i18n="export.title">导出设置</h3>
+        <div id="export-modal-body" class="dialog-body"></div>
+        <div class="dialog-actions">
+          <button id="btn-export-cancel" class="tb-btn" data-i18n="export.cancel">取消</button>
+          <button id="btn-export-confirm" class="tb-btn tb-accent" data-i18n="export.confirm">开始导出</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settings-overlay" class="modal-overlay hidden">
+      <div class="settings-box">
+        <div class="modal-header">
+          <span data-i18n="settings.title">LiteMark 设置</span>
+          <button id="btn-close-settings" class="icon-btn">✕</button>
+        </div>
+        <div class="settings-tabs">
+          <button id="stab-general" class="stab-btn active" data-i18n="settings.tabGeneral">常规与默认行为</button>
+          <button id="stab-shortcuts" class="stab-btn" data-i18n="settings.tabShortcuts">快捷键自定义</button>
+        </div>
+        <div id="settings-panel-general" class="settings-panel">
+          <label class="dialog-row">
+            <span data-i18n="settings.language">界面语言</span>
+            <select id="set-language">
+              <option value="system" data-i18n="settings.langSystem">跟随系统语言</option>
+              <option value="zh-CN" data-i18n="settings.langZh">简体中文</option>
+              <option value="en-US" data-i18n="settings.langEn">English</option>
+            </select>
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.theme">外观主题</span>
+            <select id="set-theme">
+              <option value="system" data-i18n="settings.themeSystem">跟随 Windows 系统</option>
+              <option value="light" data-i18n="settings.themeLight">浅色模式</option>
+              <option value="dark" data-i18n="settings.themeDark">深色模式</option>
+            </select>
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.newView">新建空白文档默认视图</span>
+            <select id="set-new-view">
+              <option value="split" data-i18n="settings.viewSplitRec">左右分栏（推荐）</option>
+              <option value="editor" data-i18n="settings.viewEditor">纯编辑</option>
+              <option value="preview" data-i18n="settings.viewPreview">纯预览</option>
+            </select>
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.openView">打开已有文档默认视图</span>
+            <select id="set-open-view">
+              <option value="preview" data-i18n="settings.viewPreviewRec">纯预览（推荐）</option>
+              <option value="split" data-i18n="settings.viewSplit">左右分栏</option>
+              <option value="editor" data-i18n="settings.viewEditor">纯编辑</option>
+            </select>
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.defaultEncoding">新建文档默认编码</span>
+            <select id="set-default-encoding">
+              <option value="UTF-8">UTF-8</option>
+              <option value="UTF-8-BOM">UTF-8-BOM</option>
+              <option value="GBK">GBK</option>
+            </select>
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.defaultEol">新建文档默认换行符</span>
+            <select id="set-default-eol">
+              <option value="CRLF">CRLF (Windows)</option>
+              <option value="LF">LF (Unix)</option>
+            </select>
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.editorFont">编辑器字号 (px)</span>
+            <input id="set-editor-font" type="number" min="11" max="26" />
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.previewFont">预览区字号 (px)</span>
+            <input id="set-preview-font" type="number" min="11" max="26" />
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.assetsDir">粘贴图片保存目录（相对文档）</span>
+            <input id="set-assets-dir" type="text" />
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.lineWrap">编辑器自动折行</span>
+            <input id="set-line-wrap" type="checkbox" />
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.syncScroll">默认开启双向同步滚动</span>
+            <input id="set-sync-scroll" type="checkbox" />
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.restoreSession">启动时恢复上次打开的文档</span>
+            <input id="set-restore-session" type="checkbox" />
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.hotExit">启用 Hot Exit（自动保留未保存草稿）</span>
+            <input id="set-hot-exit" type="checkbox" />
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.floatingBar">选中文本/表格时显示鼠标悬浮快捷栏</span>
+            <input id="set-floating-bar" type="checkbox" />
+          </label>
+        </div>
+
+        <div id="settings-panel-shortcuts" class="settings-panel hidden">
+          <div class="shortcuts-toolbar">
+            <span class="shortcut-hint" data-i18n="settings.shortcutHint">点击任意快捷键按钮后直接按下新组合键即可修改（按 Esc 取消）</span>
+            <button id="btn-reset-shortcuts" class="tb-btn" data-i18n="settings.resetShortcuts">恢复全部默认</button>
+          </div>
+          <div id="shortcuts-list" class="shortcuts-list"></div>
+        </div>
+
+        <div class="dialog-actions settings-footer">
+          <button id="btn-settings-close-footer" class="tb-btn tb-accent" data-i18n="settings.done">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Image Lightbox -->
+    <div id="lightbox" class="lightbox hidden">
+      <img id="lightbox-img" alt="预览大图" />
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

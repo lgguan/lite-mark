@@ -1,0 +1,492 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use encoding_rs::{GBK, UTF_8};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::State;
+
+use crate::AppState;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileReadResult {
+    pub path: String,
+    pub content: String,
+    pub encoding: String,
+    pub line_ending: String,
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftEntry {
+    pub tab_id: String,
+    pub file_path: Option<String>,
+    pub title: String,
+    pub content: String,
+    pub encoding: String,
+    pub line_ending: String,
+    pub is_dirty: bool,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliSetupResult {
+    pub lm_exe_path: String,
+    pub bin_dir: String,
+    pub added_to_path: bool,
+}
+
+/// Resolve app data directory with portable-mode priority (no admin rights ever needed).
+pub fn resolve_data_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let portable_marker = dir.join("portable.marker");
+            let portable_data = dir.join("data");
+            if portable_marker.exists() || portable_data.is_dir() {
+                let _ = fs::create_dir_all(&portable_data);
+                return portable_data;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let dir = PathBuf::from(local_app_data).join("LiteMark");
+        let _ = fs::create_dir_all(&dir);
+        return dir;
+    }
+
+    let fallback = std::env::temp_dir().join("LiteMark");
+    let _ = fs::create_dir_all(&fallback);
+    fallback
+}
+
+pub fn decode_markdown_bytes(bytes: &[u8]) -> (String, String, String) {
+    let (raw_text, encoding) = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        let (decoded, _, had_errors) = UTF_8.decode(&bytes[3..]);
+        if !had_errors {
+            (decoded.into_owned(), "UTF-8-BOM".to_string())
+        } else {
+            (String::from_utf8_lossy(&bytes[3..]).into_owned(), "UTF-8-BOM".to_string())
+        }
+    } else if let Ok(utf8) = std::str::from_utf8(bytes) {
+        (utf8.to_string(), "UTF-8".to_string())
+    } else {
+        let (decoded, _, had_errors) = GBK.decode(bytes);
+        if !had_errors {
+            (decoded.into_owned(), "GBK".to_string())
+        } else {
+            (String::from_utf8_lossy(bytes).into_owned(), "UTF-8".to_string())
+        }
+    };
+
+    let line_ending = if raw_text.contains("\r\n") {
+        "CRLF".to_string()
+    } else {
+        "LF".to_string()
+    };
+
+    let normalized = raw_text.replace("\r\n", "\n").replace('\r', "\n");
+    (normalized, encoding, line_ending)
+}
+
+pub fn encode_markdown_text(content: &str, encoding: &str, line_ending: &str) -> Vec<u8> {
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let formatted = if line_ending.eq_ignore_ascii_case("CRLF") {
+        normalized.replace('\n', "\r\n")
+    } else {
+        normalized
+    };
+
+    match encoding.to_uppercase().as_str() {
+        "UTF-8-BOM" => {
+            let mut out = vec![0xEF, 0xBB, 0xBF];
+            out.extend_from_slice(formatted.as_bytes());
+            out
+        }
+        "GBK" => {
+            let (cow, _, _) = GBK.encode(&formatted);
+            cow.into_owned()
+        }
+        _ => formatted.into_bytes(),
+    }
+}
+
+#[tauri::command]
+pub fn read_markdown_file(path: String, state: State<'_, AppState>) -> Result<FileReadResult, String> {
+    let target = PathBuf::from(&path);
+    if !target.exists() {
+        return Ok(FileReadResult {
+            path,
+            content: String::new(),
+            encoding: "UTF-8".into(),
+            line_ending: "CRLF".into(),
+            exists: false,
+        });
+    }
+
+    let bytes = fs::read(&target).map_err(|e| format!("无法读取文件 {path}: {e}"))?;
+    let (content, encoding, line_ending) = decode_markdown_bytes(&bytes);
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(w) = guard.as_ref() {
+            w.watch_file(&target);
+        }
+    }
+
+    Ok(FileReadResult {
+        path,
+        content,
+        encoding,
+        line_ending,
+        exists: true,
+    })
+}
+
+#[tauri::command]
+pub fn write_markdown_file(
+    path: String,
+    content: String,
+    encoding: String,
+    line_ending: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(w) = guard.as_ref() {
+            w.suppress_briefly(&target);
+        }
+    }
+
+    let bytes = encode_markdown_text(&content, &encoding, &line_ending);
+    write_atomic(&target, &bytes).map_err(|e| format!("保存文件失败 {path}: {e}"))?;
+
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(w) = guard.as_ref() {
+            w.watch_file(&target);
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn watch_markdown_file(path: String, state: State<'_, AppState>) {
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(w) = guard.as_ref() {
+            w.watch_file(Path::new(&path));
+        }
+    }
+}
+
+#[tauri::command]
+pub fn unwatch_markdown_file(path: String, state: State<'_, AppState>) {
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(w) = guard.as_ref() {
+            w.unwatch_file(Path::new(&path));
+        }
+    }
+}
+
+#[tauri::command]
+pub fn rename_markdown_file(
+    old_path: String,
+    new_path: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let old_p = PathBuf::from(&old_path);
+    let new_p = PathBuf::from(&new_path);
+
+    if !old_p.exists() {
+        return Err(format!("原文件不存在: {old_path}"));
+    }
+    if new_p.exists() {
+        return Err(format!("目标文件已存在: {new_path}"));
+    }
+    if let Some(parent) = new_p.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(w) = guard.as_ref() {
+            w.unwatch_file(&old_p);
+            w.suppress_briefly(&new_p);
+        }
+    }
+
+    fs::rename(&old_p, &new_p).map_err(|e| format!("重命名失败: {e}"))?;
+
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(w) = guard.as_ref() {
+            w.watch_file(&new_p);
+        }
+    }
+
+    Ok(new_p.to_string_lossy().into_owned())
+}
+
+fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("doc.md");
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".{file_name}.{ts}.tmp"));
+    fs::write(&tmp, bytes)?;
+    if let Err(rename_err) = fs::rename(&tmp, target) {
+        // Fallback if target handle is temporarily locked by cloud sync / AV scanner
+        let write_res = fs::write(target, bytes);
+        let _ = fs::remove_file(&tmp);
+        if write_res.is_err() {
+            return Err(rename_err);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_image_asset(
+    doc_path: Option<String>,
+    suggested_name: Option<String>,
+    base64_data: String,
+    assets_dir: Option<String>,
+) -> Result<String, String> {
+    let raw_b64 = base64_data
+        .split_once(",")
+        .map(|(_, data)| data)
+        .unwrap_or(base64_data.as_str());
+    let bytes = STANDARD
+        .decode(raw_b64.trim())
+        .map_err(|e| format!("图片 Base64 解码失败: {e}"))?;
+
+    let sanitized = sanitize_image_filename(suggested_name.as_deref().unwrap_or("image.png"));
+    let folder_name = assets_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(".."))
+        .unwrap_or("assets");
+
+    let (target_dir, markdown_prefix) = match doc_path.as_deref().filter(|s| !s.is_empty()) {
+        Some(p) => {
+            let parent = Path::new(p)
+                .parent()
+                .ok_or_else(|| "无法解析文档目录".to_string())?;
+            (parent.join(folder_name), Some(folder_name.replace('\\', "/")))
+        }
+        None => (resolve_data_dir().join("temp_assets"), None),
+    };
+
+    fs::create_dir_all(&target_dir).map_err(|e| format!("创建图片目录失败: {e}"))?;
+    let final_path = unique_file_path(&target_dir, &sanitized);
+    fs::write(&final_path, bytes).map_err(|e| format!("保存图片失败: {e}"))?;
+
+    let file_name = final_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image.png");
+    if let Some(prefix) = markdown_prefix {
+        Ok(format!("{prefix}/{file_name}"))
+    } else {
+        Ok(final_path.to_string_lossy().into_owned())
+    }
+}
+
+pub fn sanitize_image_filename(name: &str) -> String {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image.png");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() || cleaned.starts_with('.') {
+        format!("image_{cleaned}")
+    } else {
+        cleaned
+    }
+}
+
+pub fn unique_file_path(dir: &Path, filename: &str) -> PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("png");
+
+    for i in 1..10000 {
+        let next = dir.join(format!("{stem}_{i}.{ext}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    dir.join(format!("{stem}_{ts}.{ext}"))
+}
+
+fn drafts_dir() -> PathBuf {
+    let dir = resolve_data_dir().join("drafts");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+#[tauri::command]
+pub fn save_draft(entry: DraftEntry) -> Result<(), String> {
+    let safe_id: String = entry
+        .tab_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    if safe_id.is_empty() {
+        return Err("无效的 tab_id".into());
+    }
+    let path = drafts_dir().join(format!("{safe_id}.json"));
+    let json = serde_json::to_vec_pretty(&entry).map_err(|e| e.to_string())?;
+    write_atomic(&path, &json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn load_drafts() -> Result<Vec<DraftEntry>, String> {
+    let dir = drafts_dir();
+    let mut entries = Vec::new();
+    let read_dir = fs::read_dir(&dir).map_err(|e| e.to_string())?;
+    for item in read_dir.flatten() {
+        let path = item.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("json") {
+            if let Ok(bytes) = fs::read(&path) {
+                if let Ok(parsed) = serde_json::from_slice::<DraftEntry>(&bytes) {
+                    entries.push(parsed);
+                }
+            }
+        }
+    }
+    entries.sort_by_key(|e| e.updated_at);
+    Ok(entries)
+}
+
+#[tauri::command]
+pub fn clear_draft(tab_id: String) -> Result<(), String> {
+    let safe_id: String = tab_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    if safe_id.is_empty() {
+        return Ok(());
+    }
+    let path = drafts_dir().join(format!("{safe_id}.json"));
+    if path.exists() {
+        fs::remove_file(path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Create `lm.exe` next to `litemark.exe` (hardlink or copy) without admin privileges.
+#[tauri::command]
+pub fn ensure_lm_executable() -> Result<CliSetupResult, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bin_dir = exe
+        .parent()
+        .ok_or_else(|| "无法获取程序目录".to_string())?;
+    let lm_exe = bin_dir.join("lm.exe");
+    if !lm_exe.exists() {
+        if fs::hard_link(&exe, &lm_exe).is_err() {
+            fs::copy(&exe, &lm_exe).map_err(|e| format!("创建 lm.exe 失败: {e}"))?;
+        }
+    }
+    Ok(CliSetupResult {
+        lm_exe_path: lm_exe.to_string_lossy().into_owned(),
+        bin_dir: bin_dir.to_string_lossy().into_owned(),
+        added_to_path: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_and_decodes_utf8_bom_and_gbk() {
+        let sample = "# 标题\n第二行";
+        let bom_bytes = encode_markdown_text(sample, "UTF-8-BOM", "CRLF");
+        assert!(bom_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let (text, enc, eol) = decode_markdown_bytes(&bom_bytes);
+        assert_eq!(text, sample);
+        assert_eq!(enc, "UTF-8-BOM");
+        assert_eq!(eol, "CRLF");
+
+        let gbk_bytes = encode_markdown_text(sample, "GBK", "LF");
+        let (text2, enc2, eol2) = decode_markdown_bytes(&gbk_bytes);
+        assert_eq!(text2, sample);
+        assert_eq!(enc2, "GBK");
+        assert_eq!(eol2, "LF");
+    }
+
+    #[test]
+    fn resolves_unique_asset_names() {
+        let dir = std::env::temp_dir().join("litemark_test_unique");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p1 = unique_file_path(&dir, "shot.png");
+        assert_eq!(p1.file_name().unwrap(), "shot.png");
+        fs::write(&p1, b"1").unwrap();
+        let p2 = unique_file_path(&dir, "shot.png");
+        assert_eq!(p2.file_name().unwrap(), "shot_1.png");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_image_asset_and_handles_bare_filename_write() {
+        let dir = std::env::temp_dir().join("litemark_test_asset");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let doc = dir.join("note.md");
+        let png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+        let rel = save_image_asset(
+            Some(doc.to_string_lossy().into_owned()),
+            Some("cap 1.png".into()),
+            png_b64.into(),
+            Some("img_dir".into()),
+        )
+        .unwrap();
+        assert_eq!(rel, "img_dir/cap_1.png");
+        assert!(dir.join("img_dir").join("cap_1.png").exists());
+
+        // Ensure write_atomic works with a bare relative path if parent is "."
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&dir).unwrap();
+        let res = write_atomic(Path::new("bare.md"), b"hello");
+        std::env::set_current_dir(prev).unwrap();
+        assert!(res.is_ok());
+        assert_eq!(fs::read(dir.join("bare.md")).unwrap(), b"hello");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

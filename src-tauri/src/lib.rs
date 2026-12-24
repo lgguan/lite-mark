@@ -1,0 +1,213 @@
+pub mod cli;
+pub mod commands;
+pub mod watcher;
+pub mod window_state;
+
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::{Emitter, LogicalSize, Manager, Size, WindowEvent};
+
+use cli::{parse_cli_args, print_to_parent_console, CliLaunchAction, CLI_HELP_TEXT};
+use commands::export::{export_html, export_pdf, export_png};
+use commands::file_ops::{
+    clear_draft, ensure_lm_executable, load_drafts, read_markdown_file, rename_markdown_file,
+    save_draft, save_image_asset, unwatch_markdown_file, watch_markdown_file, write_markdown_file,
+};
+use watcher::FileWatcherManager;
+use window_state::{
+    load_window_state, save_window_state, window_state_path, WindowState, WindowStateTracker,
+};
+
+pub struct AppState {
+    pub watcher: Mutex<Option<FileWatcherManager>>,
+    pub initial_cli: Mutex<Option<CliLaunchAction>>,
+    pub window_state: Mutex<WindowStateTracker>,
+    pub pending_maximize: Mutex<bool>,
+}
+
+#[tauri::command]
+fn get_initial_launch_action(state: tauri::State<'_, AppState>) -> Option<CliLaunchAction> {
+    state
+        .initial_cli
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+}
+
+#[tauri::command]
+fn take_pending_maximize(state: tauri::State<'_, AppState>) -> bool {
+    state
+        .pending_maximize
+        .lock()
+        .ok()
+        .map(|mut guard| {
+            let val = *guard;
+            *guard = false;
+            val
+        })
+        .unwrap_or(false)
+}
+
+fn persist_window_state_if_needed(app_handle: &tauri::AppHandle, force: bool) {
+    let state = app_handle.state::<AppState>();
+    let snapshot = {
+        let Ok(mut guard) = state.window_state.lock() else {
+            return;
+        };
+        if !force && !guard.dirty {
+            return;
+        }
+        guard.dirty = false;
+        guard.state
+    };
+    let path = window_state_path();
+    if !force || snapshot != WindowState::default() || path.exists() {
+        let _ = save_window_state(&path, &snapshot);
+    }
+}
+
+pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let initial_action = parse_cli_args(&args, &cwd);
+
+    if initial_action.show_help {
+        print_to_parent_console(CLI_HELP_TEXT);
+        return;
+    }
+    if initial_action.show_version {
+        print_to_parent_console(&format!("LiteMark {}", env!("CARGO_PKG_VERSION")));
+        return;
+    }
+
+    let app_state = AppState {
+        watcher: Mutex::new(None),
+        initial_cli: Mutex::new(Some(initial_action)),
+        window_state: Mutex::new(WindowStateTracker::from_initial(WindowState::default())),
+        pending_maximize: Mutex::new(false),
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd_str| {
+            let action = parse_cli_args(&argv, std::path::Path::new(&cwd_str));
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            let _ = app.emit("cli-launch-request", action);
+        }))
+        .manage(app_state)
+        .setup(|app| {
+            let watcher_mgr = FileWatcherManager::new(app.handle().clone());
+            let state = app.state::<AppState>();
+            if let Ok(mut guard) = state.watcher.lock() {
+                *guard = Some(watcher_mgr);
+            }
+
+            if let Some(win) = app.get_webview_window("main") {
+                if let Some(saved) = load_window_state(&window_state_path()) {
+                    let monitor_bounds = win
+                        .current_monitor()
+                        .ok()
+                        .flatten()
+                        .or_else(|| win.primary_monitor().ok().flatten())
+                        .map(|m| {
+                            let logical = m.size().to_logical::<f64>(m.scale_factor());
+                            (
+                                logical.width.round().max(1.0) as u32,
+                                logical.height.round().max(1.0) as u32,
+                            )
+                        });
+                    let clamped = saved.clamped(
+                        monitor_bounds.map(|b| b.0),
+                        monitor_bounds.map(|b| b.1),
+                    );
+                    if let Ok(mut guard) = state.window_state.lock() {
+                        *guard = WindowStateTracker::from_initial(clamped);
+                    }
+                    if let Ok(mut max_guard) = state.pending_maximize.lock() {
+                        *max_guard = clamped.maximized;
+                    }
+                    let _ = win.set_size(Size::Logical(LogicalSize::new(
+                        f64::from(clamped.width),
+                        f64::from(clamped.height),
+                    )));
+                    let _ = win.center();
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::Resized(physical_size) => {
+                    if !window.is_visible().unwrap_or(false) {
+                        return;
+                    }
+                    let is_minimized = window.is_minimized().unwrap_or(false);
+                    let is_maximized = window.is_maximized().unwrap_or(false);
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    let logical = physical_size.to_logical::<f64>(scale);
+                    let w = logical.width.round().max(0.0) as u32;
+                    let h = logical.height.round().max(0.0) as u32;
+
+                    let app_handle = window.app_handle().clone();
+                    let state = app_handle.state::<AppState>();
+                    let maybe_rev = {
+                        let Ok(mut guard) = state.window_state.lock() else {
+                            return;
+                        };
+                        if guard.update_from_resize(w, h, is_maximized, is_minimized) {
+                            Some(guard.revision)
+                        } else {
+                            None
+                        }
+                    };
+
+                    if let Some(rev) = maybe_rev {
+                        let handle_for_task = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(350)).await;
+                            let state = handle_for_task.state::<AppState>();
+                            let current_rev = state
+                                .window_state
+                                .lock()
+                                .map(|g| g.revision)
+                                .unwrap_or(0);
+                            if current_rev == rev {
+                                persist_window_state_if_needed(&handle_for_task, false);
+                            }
+                        });
+                    }
+                }
+                WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                    persist_window_state_if_needed(window.app_handle(), true);
+                }
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_initial_launch_action,
+            take_pending_maximize,
+            read_markdown_file,
+            write_markdown_file,
+            watch_markdown_file,
+            unwatch_markdown_file,
+            rename_markdown_file,
+            save_image_asset,
+            save_draft,
+            load_drafts,
+            clear_draft,
+            ensure_lm_executable,
+            export_html,
+            export_pdf,
+            export_png,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running LiteMark");
+}

@@ -1,0 +1,784 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
+use url::Url;
+
+use crate::commands::file_ops::resolve_data_dir;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportPayload {
+    pub title: String,
+    pub body_html: String,
+    pub styles_css: String,
+    pub theme: String,
+    pub doc_path: Option<String>,
+    pub inline_images: bool,
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfExportOptions {
+    pub landscape: bool,
+    pub paper_size: String,
+    pub margin_mm: f64,
+    pub print_backgrounds: bool,
+    pub display_header_footer: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PngExportOptions {
+    pub width_px: u32,
+    pub scale: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportResult {
+    pub output_path: String,
+    pub bytes_written: usize,
+}
+
+fn escape_html_text(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn mime_from_ext(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("bmp") => "image/bmp",
+        Some("ico") => "image/x-icon",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Resolve an image `src` attribute from preview DOM into a local filesystem path if applicable.
+fn resolve_local_image_path(raw_src: &str, doc_dir: Option<&Path>) -> Option<PathBuf> {
+    if raw_src.starts_with("data:")
+        || raw_src.starts_with("http://") && !raw_src.starts_with("http://asset.localhost/")
+        || raw_src.starts_with("https://") && !raw_src.starts_with("https://asset.localhost/")
+    {
+        return None;
+    }
+
+    if let Some(rest) = raw_src
+        .strip_prefix("https://asset.localhost/")
+        .or_else(|| raw_src.strip_prefix("http://asset.localhost/"))
+        .or_else(|| raw_src.strip_prefix("asset://localhost/"))
+    {
+        let decoded = url::form_urlencoded::parse(rest.as_bytes())
+            .map(|(k, _)| k.into_owned())
+            .collect::<String>();
+        let fallback = percent_decode(rest);
+        let candidate = if !fallback.is_empty() { fallback } else { decoded };
+        let p = PathBuf::from(candidate);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+
+    if raw_src.starts_with("file:///") {
+        if let Ok(parsed) = Url::parse(raw_src) {
+            if let Ok(p) = parsed.to_file_path() {
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+
+    let decoded_rel = percent_decode(raw_src);
+    let direct = PathBuf::from(&decoded_rel);
+    if direct.is_absolute() && direct.exists() {
+        return Some(direct);
+    }
+
+    if let Some(dir) = doc_dir {
+        let joined = dir.join(&decoded_rel);
+        if joined.exists() {
+            return Some(joined);
+        }
+    }
+
+    None
+}
+
+fn percent_decode(input: &str) -> String {
+    url::Url::parse(&format!("http://local/{input}"))
+        .ok()
+        .map(|u| {
+            let p = u.path().trim_start_matches('/');
+            percent_decode_bytes(p)
+        })
+        .unwrap_or_else(|| input.to_string())
+}
+
+fn percent_decode_bytes(s: &str) -> String {
+    let mut bytes = Vec::with_capacity(s.len());
+    let raw = s.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let (Some(h), Some(l)) = (hex_val(raw[i + 1]), hex_val(raw[i + 2])) {
+                bytes.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Inline local `<img src="...">` paths as Base64 data URIs or file:// URLs.
+pub fn rewrite_html_images(html: &str, doc_path: Option<&str>, inline: bool) -> String {
+    let doc_dir = doc_path.and_then(|p| Path::new(p).parent());
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+
+    while let Some(idx) = rest.find("src=\"") {
+        let (before, after_key) = rest.split_at(idx + 5);
+        out.push_str(before);
+        if let Some(end_quote) = after_key.find('"') {
+            let src_val = &after_key[..end_quote];
+            let replacement = if let Some(local_path) = resolve_local_image_path(src_val, doc_dir) {
+                if inline {
+                    if let Ok(bytes) = fs::read(&local_path) {
+                        let mime = mime_from_ext(&local_path);
+                        let b64 = STANDARD.encode(bytes);
+                        format!("data:{mime};base64,{b64}")
+                    } else {
+                        src_val.to_string()
+                    }
+                } else {
+                    Url::from_file_path(&local_path)
+                        .map(|u| u.to_string())
+                        .unwrap_or_else(|_| src_val.to_string())
+                }
+            } else {
+                src_val.to_string()
+            };
+            out.push_str(&replacement);
+            out.push('"');
+            rest = &after_key[end_quote + 1..];
+        } else {
+            out.push_str(after_key);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn build_standalone_html(payload: &ExportPayload, force_inline_images: bool) -> String {
+    let body = rewrite_html_images(
+        &payload.body_html,
+        payload.doc_path.as_deref(),
+        payload.inline_images || force_inline_images,
+    );
+    let theme_attr = if payload.theme.eq_ignore_ascii_case("dark") {
+        "dark"
+    } else {
+        "light"
+    };
+    let bg = if theme_attr == "dark" {
+        "#0d1117"
+    } else {
+        "#ffffff"
+    };
+    let fg = if theme_attr == "dark" {
+        "#e6edf3"
+    } else {
+        "#1f2328"
+    };
+    let lang_attr = payload
+        .lang
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("zh-CN");
+
+    format!(
+        r##"<!doctype html>
+<html lang="{lang_attr}" data-theme="{theme_attr}">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{title}</title>
+<style>
+{styles}
+html, body {{
+  margin: 0;
+  padding: 0;
+  background: {bg};
+  color: {fg};
+  font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  height: auto !important;
+  overflow: visible !important;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}}
+.export-container {{
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 32px 36px;
+  box-sizing: border-box;
+}}
+.lm-copy-btn {{
+  display: none !important;
+}}
+.markdown-body pre,
+.markdown-body pre code {{
+  white-space: pre-wrap !important;
+  word-break: break-word !important;
+  overflow-x: visible !important;
+}}
+.markdown-body .contains-task-list {{
+  padding-left: 0.4em !important;
+}}
+.markdown-body .task-list-item {{
+  margin-left: 0 !important;
+  padding-left: 0 !important;
+}}
+.markdown-body table {{
+  width: 100%;
+  display: table !important;
+  overflow: visible !important;
+}}
+.markdown-body img,
+.markdown-body svg {{
+  max-width: 100% !important;
+  height: auto !important;
+}}
+@media print {{
+  html, body {{
+    background: {bg} !important;
+    color: {fg} !important;
+  }}
+  .export-container {{
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 4px 14px !important;
+  }}
+  .markdown-body h1:first-child,
+  .markdown-body h2:first-child {{
+    margin-top: 0 !important;
+  }}
+  .lm-frontmatter,
+  pre,
+  blockquote,
+  table,
+  .markdown-alert,
+  .lm-mermaid-container {{
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }}
+  h1, h2, h3, h4 {{
+    break-after: avoid;
+    page-break-after: avoid;
+  }}
+}}
+</style>
+</head>
+<body>
+<main class="export-container markdown-body">
+{body}
+</main>
+<script>
+document.addEventListener("click", function (e) {{
+  var link = e.target && e.target.closest ? e.target.closest('a[href^="#"]') : null;
+  if (!link) return;
+  var raw = link.getAttribute("href");
+  if (!raw || raw.length < 2) return;
+  var id = raw.slice(1);
+  var target = document.getElementById(id);
+  if (!target) {{
+    try {{ target = document.getElementById(decodeURIComponent(id)); }} catch (_) {{}}
+  }}
+  if (!target) return;
+  e.preventDefault();
+  var details = target.closest("details:not([open])");
+  while (details) {{
+    details.setAttribute("open", "");
+    details = details.parentElement ? details.parentElement.closest("details:not([open])") : null;
+  }}
+  var isFootnote = link.classList.contains("footnote-backref") || Boolean(link.closest(".footnote-ref"));
+  var scrollTarget = isFootnote ? (target.closest("li, p, tr, h1, h2, h3, h4, h5, h6") || target) : target;
+  scrollTarget.scrollIntoView({{ behavior: "smooth", block: isFootnote ? "center" : "start" }});
+  try {{ history.replaceState(null, "", "#" + id); }} catch (_) {{}}
+  var flashEl = target.closest(".footnote-ref") || target;
+  flashEl.classList.remove("lm-anchor-flash");
+  void flashEl.offsetWidth;
+  flashEl.classList.add("lm-anchor-flash");
+  setTimeout(function () {{ flashEl.classList.remove("lm-anchor-flash"); }}, 900);
+}});
+</script>
+</body>
+</html>"##,
+        title = escape_html_text(&payload.title),
+        styles = payload.styles_css,
+        bg = bg,
+        fg = fg,
+        body = body,
+        theme_attr = theme_attr,
+        lang_attr = escape_html_text(lang_attr),
+    )
+}
+
+#[tauri::command]
+pub async fn export_html(
+    output_path: String,
+    payload: ExportPayload,
+) -> Result<ExportResult, String> {
+    let html = build_standalone_html(&payload, false);
+    let bytes = html.into_bytes();
+    let len = bytes.len();
+    fs::write(&output_path, bytes).map_err(|e| format!("写入 HTML 失败: {e}"))?;
+    Ok(ExportResult {
+        output_path,
+        bytes_written: len,
+    })
+}
+
+struct ExportCleanup {
+    tmp_html: PathBuf,
+    win: Option<tauri::WebviewWindow>,
+}
+
+impl Drop for ExportCleanup {
+    fn drop(&mut self) {
+        if let Some(win) = self.win.take() {
+            let _ = win.destroy();
+        }
+        let _ = fs::remove_file(&self.tmp_html);
+    }
+}
+
+fn create_temp_export_file(html: &str) -> Result<PathBuf, String> {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = resolve_data_dir().join(format!("export_render_{ts}.html"));
+    fs::write(&path, html.as_bytes()).map_err(|e| format!("创建导出临时文件失败: {e}"))?;
+    Ok(path)
+}
+
+async fn open_hidden_export_window(
+    app: &AppHandle,
+    html_file: &Path,
+    width_px: f64,
+) -> Result<tauri::WebviewWindow, String> {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let label = format!("export-{ts}");
+    let url = Url::from_file_path(html_file).map_err(|_| "生成临时文件 URL 失败".to_string())?;
+
+    let (load_tx, load_rx) = tokio::sync::oneshot::channel::<()>();
+    let load_tx = std::sync::Mutex::new(Some(load_tx));
+
+    let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+        .title("LiteMark Export")
+        .inner_size(width_px, 900.0)
+        .visible(false)
+        .skip_taskbar(true)
+        .decorations(false)
+        .on_page_load(move |_window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                if let Ok(mut guard) = load_tx.lock() {
+                    if let Some(tx) = guard.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+        })
+        .build()
+        .map_err(|e| format!("初始化导出 WebView 失败: {e}"))?;
+
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(15), load_rx).await;
+    tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+    Ok(win)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn export_pdf(
+    app: AppHandle,
+    output_path: String,
+    payload: ExportPayload,
+    options: PdfExportOptions,
+) -> Result<ExportResult, String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Environment6, ICoreWebView2_2, ICoreWebView2_7,
+        COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT,
+    };
+    use webview2_com::PrintToPdfCompletedHandler;
+    use windows::core::{Interface, HSTRING};
+
+    let html = build_standalone_html(&payload, true);
+    let tmp_html = create_temp_export_file(&html)?;
+    let mut cleanup = ExportCleanup {
+        tmp_html: tmp_html.clone(),
+        win: None,
+    };
+    let win = open_hidden_export_window(&app, &tmp_html, 920.0).await?;
+    cleanup.win = Some(win.clone());
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    let tx_shared = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+    let tx_invoke = tx_shared.clone();
+    let out_path_clone = output_path.clone();
+
+    let invoke_res = win.with_webview(move |platform_wv| {
+        let send_err = |msg: String| {
+            if let Ok(mut g) = tx_invoke.lock() {
+                if let Some(s) = g.take() {
+                    let _ = s.send(Err(msg));
+                }
+            }
+        };
+
+        unsafe {
+            let Ok(core) = platform_wv.controller().CoreWebView2() else {
+                send_err("无法获取 CoreWebView2".into());
+                return;
+            };
+            let Ok(core7) = core.cast::<ICoreWebView2_7>() else {
+                send_err("当前 WebView2 运行时不支持 PrintToPdf".into());
+                return;
+            };
+            let Ok(core2) = core.cast::<ICoreWebView2_2>() else {
+                send_err("当前 WebView2 运行时不支持 ICoreWebView2_2".into());
+                return;
+            };
+            let Ok(env) = core2.Environment() else {
+                send_err("无法获取 WebView2 Environment".into());
+                return;
+            };
+            let Ok(env6) = env.cast::<ICoreWebView2Environment6>() else {
+                send_err("当前 WebView2 运行时不支持 ICoreWebView2Environment6".into());
+                return;
+            };
+            let Ok(settings) = env6.CreatePrintSettings() else {
+                send_err("无法创建打印设置".into());
+                return;
+            };
+
+            let orientation = if options.landscape {
+                COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE
+            } else {
+                COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT
+            };
+            let _ = settings.SetOrientation(orientation);
+
+            let (w_in, h_in) = match options.paper_size.as_str() {
+                "Letter" => (8.5, 11.0),
+                "A3" => (11.69, 16.54),
+                _ => (8.27, 11.69), // A4
+            };
+            let _ = settings.SetPageWidth(w_in);
+            let _ = settings.SetPageHeight(h_in);
+
+            let margin_in = (options.margin_mm.max(0.0)) / 25.4;
+            let _ = settings.SetMarginTop(margin_in);
+            let _ = settings.SetMarginBottom(margin_in);
+            let _ = settings.SetMarginLeft(margin_in);
+            let _ = settings.SetMarginRight(margin_in);
+            let _ = settings.SetShouldPrintBackgrounds(options.print_backgrounds);
+            let _ = settings.SetShouldPrintHeaderAndFooter(options.display_header_footer);
+
+            let h_path = HSTRING::from(&out_path_clone);
+            let tx_cb = tx_invoke.clone();
+
+            let handler = PrintToPdfCompletedHandler::create(Box::new(move |hr_res, is_ok| {
+                let res = match hr_res {
+                    Ok(()) if is_ok => Ok(()),
+                    Ok(()) => Err("WebView2 PrintToPdf 返回失败".to_string()),
+                    Err(e) => Err(format!("PrintToPdf 错误: {e}")),
+                };
+                if let Ok(mut g) = tx_cb.lock() {
+                    if let Some(s) = g.take() {
+                        let _ = s.send(res);
+                    }
+                }
+                Ok(())
+            }));
+
+            if let Err(e) = core7.PrintToPdf(&h_path, &settings, &handler) {
+                send_err(format!("调用 PrintToPdf 失败: {e}"));
+            }
+        }
+    });
+
+    if let Err(e) = invoke_res {
+        return Err(format!("调度 PDF 导出失败: {e}"));
+    }
+
+    let pdf_res = tokio::time::timeout(std::time::Duration::from_secs(30), rx)
+        .await
+        .map_err(|_| "PDF 导出超时".to_string())
+        .and_then(|r| r.map_err(|_| "PDF 导出通道中断".to_string()))
+        .and_then(|r| r);
+
+    drop(cleanup);
+    pdf_res?;
+    let bytes_written = fs::metadata(&output_path)
+        .map(|m| m.len() as usize)
+        .unwrap_or(0);
+    Ok(ExportResult {
+        output_path,
+        bytes_written,
+    })
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+pub async fn export_pdf(
+    _app: AppHandle,
+    output_path: String,
+    _payload: ExportPayload,
+    _options: PdfExportOptions,
+) -> Result<ExportResult, String> {
+    Err("PDF 原生导出仅支持 Windows WebView2".into())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn export_png(
+    app: AppHandle,
+    output_path: String,
+    payload: ExportPayload,
+    options: PngExportOptions,
+) -> Result<ExportResult, String> {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows::core::HSTRING;
+
+    let width = options.width_px.clamp(480, 2400);
+    let scale = options.scale.clamp(1.0, 3.0);
+
+    let html = build_standalone_html(&payload, true);
+    let tmp_html = create_temp_export_file(&html)?;
+    let mut cleanup = ExportCleanup {
+        tmp_html: tmp_html.clone(),
+        win: None,
+    };
+    let win = open_hidden_export_window(&app, &tmp_html, width as f64).await?;
+    cleanup.win = Some(win.clone());
+
+    // Step 1: Query layout metrics via CDP
+    let (metrics_tx, metrics_rx) = tokio::sync::oneshot::channel::<Result<String, String>>();
+    let metrics_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(metrics_tx)));
+    let m_tx_clone = metrics_tx.clone();
+
+    let invoke_metrics = win.with_webview(move |platform_wv| unsafe {
+        let send_err = |msg: String| {
+            if let Ok(mut g) = m_tx_clone.lock() {
+                if let Some(s) = g.take() {
+                    let _ = s.send(Err(msg));
+                }
+            }
+        };
+        let Ok(core) = platform_wv.controller().CoreWebView2() else {
+            send_err("无法获取 CoreWebView2".into());
+            return;
+        };
+        let method = HSTRING::from("Page.getLayoutMetrics");
+        let params = HSTRING::from("{}");
+        let tx_cb = m_tx_clone.clone();
+        let handler =
+            CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr_res, json_str| {
+                let res = hr_res
+                    .map(|_| json_str)
+                    .map_err(|e| format!("CDP getLayoutMetrics 失败: {e}"));
+                if let Ok(mut g) = tx_cb.lock() {
+                    if let Some(s) = g.take() {
+                        let _ = s.send(res);
+                    }
+                }
+                Ok(())
+            }));
+        if let Err(e) = core.CallDevToolsProtocolMethod(&method, &params, &handler) {
+            send_err(format!("调用 CDP getLayoutMetrics 失败: {e}"));
+        }
+    });
+    if let Err(e) = invoke_metrics {
+        return Err(format!("调度页面尺寸查询失败: {e}"));
+    }
+
+    let metrics_json = tokio::time::timeout(std::time::Duration::from_secs(15), metrics_rx)
+        .await
+        .map_err(|_| "获取页面尺寸超时".to_string())
+        .and_then(|r| r.map_err(|_| "获取页面尺寸中断".to_string()))
+        .and_then(|r| r)?;
+
+    let parsed_metrics: serde_json::Value =
+        serde_json::from_str(&metrics_json).unwrap_or(serde_json::Value::Null);
+    let content_height = parsed_metrics["cssContentSize"]["height"]
+        .as_f64()
+        .or_else(|| parsed_metrics["contentSize"]["height"].as_f64())
+        .unwrap_or(1200.0)
+        .ceil()
+        .max(200.0);
+
+    // Step 2: Capture full-page PNG beyond viewport using explicit clip
+    let capture_params = serde_json::json!({
+        "format": "png",
+        "fromSurface": true,
+        "captureBeyondViewport": true,
+        "clip": {
+            "x": 0,
+            "y": 0,
+            "width": width,
+            "height": content_height,
+            "scale": scale
+        }
+    })
+    .to_string();
+
+    let (cap_tx, cap_rx) = tokio::sync::oneshot::channel::<Result<String, String>>();
+    let cap_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(cap_tx)));
+    let c_tx_clone = cap_tx.clone();
+
+    let invoke_cap = win.with_webview(move |platform_wv| unsafe {
+        let send_err = |msg: String| {
+            if let Ok(mut g) = c_tx_clone.lock() {
+                if let Some(s) = g.take() {
+                    let _ = s.send(Err(msg));
+                }
+            }
+        };
+        let Ok(core) = platform_wv.controller().CoreWebView2() else {
+            send_err("无法获取 CoreWebView2".into());
+            return;
+        };
+        let method = HSTRING::from("Page.captureScreenshot");
+        let params = HSTRING::from(&capture_params);
+        let tx_cb = c_tx_clone.clone();
+        let handler =
+            CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr_res, json_str| {
+                let res = hr_res
+                    .map(|_| json_str)
+                    .map_err(|e| format!("CDP captureScreenshot 失败: {e}"));
+                if let Ok(mut g) = tx_cb.lock() {
+                    if let Some(s) = g.take() {
+                        let _ = s.send(res);
+                    }
+                }
+                Ok(())
+            }));
+        if let Err(e) = core.CallDevToolsProtocolMethod(&method, &params, &handler) {
+            send_err(format!("调用 CDP captureScreenshot 失败: {e}"));
+        }
+    });
+    if let Err(e) = invoke_cap {
+        return Err(format!("调度长图截图失败: {e}"));
+    }
+
+    let cap_json = tokio::time::timeout(std::time::Duration::from_secs(30), cap_rx)
+        .await
+        .map_err(|_| "长图截图超时".to_string())
+        .and_then(|r| r.map_err(|_| "长图截图中断".to_string()))
+        .and_then(|r| r);
+
+    drop(cleanup);
+
+    let cap_str = cap_json?;
+    let val: serde_json::Value =
+        serde_json::from_str(&cap_str).map_err(|e| format!("解析截图 JSON 失败: {e}"))?;
+    let b64 = val["data"]
+        .as_str()
+        .ok_or_else(|| "截图返回数据为空".to_string())?;
+    let png_bytes = STANDARD
+        .decode(b64)
+        .map_err(|e| format!("解码 PNG Base64 失败: {e}"))?;
+    let bytes_written = png_bytes.len();
+    fs::write(&output_path, png_bytes).map_err(|e| format!("保存 PNG 失败: {e}"))?;
+
+    Ok(ExportResult {
+        output_path,
+        bytes_written,
+    })
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+pub async fn export_png(
+    _app: AppHandle,
+    output_path: String,
+    _payload: ExportPayload,
+    _options: PngExportOptions,
+) -> Result<ExportResult, String> {
+    Err("长图 PNG 原生导出仅支持 Windows WebView2".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_standalone_html_and_inlines_local_image() {
+        let dir = std::env::temp_dir().join("litemark_export_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("assets")).unwrap();
+        fs::write(dir.join("assets").join("dot.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let doc = dir.join("note.md");
+
+        let payload = ExportPayload {
+            title: "测试文档 <1>".into(),
+            body_html: r#"<p><img src="assets/dot.png" alt="dot"></p>"#.into(),
+            styles_css: "body { color: #111; }".into(),
+            theme: "light".into(),
+            doc_path: Some(doc.to_string_lossy().into_owned()),
+            inline_images: true,
+            lang: Some("en-US".into()),
+        };
+
+        let out = build_standalone_html(&payload, false);
+        assert!(out.contains(r#"<html lang="en-US""#));
+        assert!(out.contains("测试文档 &lt;1&gt;"));
+        assert!(out.contains("data:image/png;base64,"));
+        assert!(out.contains("footnote-backref"));
+
+        // Also test http://asset.localhost/ URL rewriting with spaces
+        let spaced = dir.join("assets").join("my shot.png");
+        fs::write(&spaced, b"\x89PNG\r\n\x1a\n").unwrap();
+        let encoded = spaced.to_string_lossy().replace('\\', "/").replace(' ', "%20").replace(':', "%3A");
+        let asset_html = format!(r#"<p><img src="http://asset.localhost/{encoded}"></p>"#);
+        let rewritten = rewrite_html_images(&asset_html, None, true);
+        assert!(rewritten.contains("data:image/png;base64,"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,377 @@
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+} from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import {
+  HighlightStyle,
+  bracketMatching,
+  defaultHighlightStyle,
+  foldGutter,
+  syntaxHighlighting,
+} from "@codemirror/language";
+import { languages } from "@codemirror/language-data";
+import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
+import { Compartment, EditorSelection, EditorState, Extension } from "@codemirror/state";
+import {
+  EditorView,
+  KeyBinding,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+} from "@codemirror/view";
+import { tags } from "@lezer/highlight";
+import { toCodeMirrorKey } from "../state/settingsStore";
+import {
+  handleSmartEnter,
+  insertCodeBlockCommand,
+  insertLinkCommand,
+  setHeadingLevel,
+  toggleInlineWrap,
+  toggleLinePrefixMode,
+} from "./markdownCommands";
+import { parseTableAtLine } from "./tableCommands";
+
+const lightEditorTheme = EditorView.theme(
+  {
+    "&": { backgroundColor: "#ffffff", color: "#0f172a" },
+    ".cm-gutters": {
+      backgroundColor: "#f8fafc",
+      color: "#94a3b8",
+      borderRight: "1px solid #e2e8f0",
+    },
+    ".cm-activeLine": { backgroundColor: "rgba(241, 245, 249, 0.6)" },
+    ".cm-activeLineGutter": { backgroundColor: "#e2e8f0" },
+    ".cm-cursor": { borderLeftColor: "#0f172a" },
+    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+      backgroundColor: "rgba(2, 132, 199, 0.28) !important",
+    },
+    ".cm-selectionMatch": {
+      backgroundColor: "rgba(234, 179, 8, 0.18)",
+      outline: "1px solid rgba(202, 138, 4, 0.35)",
+    },
+  },
+  { dark: false }
+);
+
+const darkEditorTheme = EditorView.theme(
+  {
+    "&": { backgroundColor: "#0d1117", color: "#e6edf3" },
+    ".cm-gutters": {
+      backgroundColor: "#161b22",
+      color: "#6e7681",
+      borderRight: "1px solid #30363d",
+    },
+    ".cm-activeLine": { backgroundColor: "rgba(255, 255, 255, 0.04)" },
+    ".cm-activeLineGutter": { backgroundColor: "#21262d" },
+    ".cm-cursor": { borderLeftColor: "#58a6ff", borderLeftWidth: "2px" },
+    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+      backgroundColor: "rgba(56, 139, 253, 0.48) !important",
+    },
+    ".cm-selectionMatch": {
+      backgroundColor: "rgba(210, 153, 34, 0.16)",
+      outline: "1px solid rgba(210, 153, 34, 0.35)",
+    },
+  },
+  { dark: true }
+);
+
+const darkHighlightStyle = HighlightStyle.define([
+  { tag: tags.heading, color: "#79c0ff", fontWeight: "bold" },
+  { tag: tags.strong, fontWeight: "bold", color: "#ffa657" },
+  { tag: tags.emphasis, fontStyle: "italic", color: "#d2a8ff" },
+  { tag: tags.strikethrough, textDecoration: "line-through", color: "#8b949e" },
+  { tag: tags.link, color: "#58a6ff", textDecoration: "underline" },
+  { tag: tags.url, color: "#79c0ff" },
+  { tag: tags.monospace, color: "#a5d6ff" },
+  { tag: tags.quote, color: "#8b949e", fontStyle: "italic" },
+  { tag: tags.keyword, color: "#ff7b72" },
+  { tag: tags.string, color: "#a5d6ff" },
+  { tag: tags.comment, color: "#8b949e" },
+]);
+
+export interface FloatingSelectionInfo {
+  left: number;
+  top: number;
+  bottom: number;
+  hasSelection: boolean;
+  inTable: boolean;
+}
+
+export interface EditorManagerCallbacks {
+  onDocChanged: (state: EditorState, text: string) => void;
+  onCursorChanged: (line: number, col: number) => void;
+  onPasteImage: (fileName: string, dataUrl: string) => void;
+  onFloatingToolbarRequest: (info: FloatingSelectionInfo | null) => void;
+}
+
+export interface EditorAppearance {
+  theme: "light" | "dark";
+  fontSize: number;
+  lineWrapping: boolean;
+  shortcuts: Record<string, string>;
+}
+
+export class EditorManager {
+  public readonly view: EditorView;
+  private themeCompartment = new Compartment();
+  private syntaxCompartment = new Compartment();
+  private keymapCompartment = new Compartment();
+  private fontCompartment = new Compartment();
+  private wrapCompartment = new Compartment();
+  private callbacks: EditorManagerCallbacks;
+  private lastPointerPos: { x: number; y: number } | null = null;
+  private suppressSelectionPopup = false;
+
+  constructor(
+    container: HTMLElement,
+    initialContent: string,
+    appearance: EditorAppearance,
+    callbacks: EditorManagerCallbacks
+  ) {
+    this.callbacks = callbacks;
+    const state = this.createState(initialContent, appearance);
+    this.view = new EditorView({
+      state,
+      parent: container,
+    });
+  }
+
+  private buildMarkdownKeymap(shortcuts: Record<string, string>): KeyBinding[] {
+    const k = (id: string, fallback: string) => toCodeMirrorKey(shortcuts[id] || fallback);
+    return [
+      { key: k("fmt:bold", "Ctrl+B"), run: (v) => toggleInlineWrap(v, "**") },
+      { key: k("fmt:italic", "Ctrl+I"), run: (v) => toggleInlineWrap(v, "*") },
+      { key: k("fmt:highlight", "Ctrl+Shift+H"), run: (v) => toggleInlineWrap(v, "==") },
+      { key: k("fmt:strike", "Alt+Shift+S"), run: (v) => toggleInlineWrap(v, "~~") },
+      { key: k("fmt:code", "Ctrl+E"), run: (v) => toggleInlineWrap(v, "`") },
+      { key: k("fmt:link", "Ctrl+K"), run: (v) => insertLinkCommand(v) },
+      { key: k("fmt:task", "Ctrl+Shift+L"), run: (v) => toggleLinePrefixMode(v, "task") },
+      { key: k("fmt:codeblock", "Ctrl+Shift+C"), run: (v) => insertCodeBlockCommand(v) },
+      { key: k("fmt:h1", "Ctrl+1"), run: (v) => setHeadingLevel(v, 1) },
+      { key: k("fmt:h2", "Ctrl+2"), run: (v) => setHeadingLevel(v, 2) },
+      { key: k("fmt:h3", "Ctrl+3"), run: (v) => setHeadingLevel(v, 3) },
+      { key: k("fmt:h4", "Ctrl+4"), run: (v) => setHeadingLevel(v, 4) },
+      { key: k("fmt:h5", "Ctrl+5"), run: (v) => setHeadingLevel(v, 5) },
+      { key: k("fmt:h6", "Ctrl+6"), run: (v) => setHeadingLevel(v, 6) },
+      { key: "Enter", run: (v) => handleSmartEnter(v) },
+    ];
+  }
+
+  private buildFontTheme(fontSize: number): Extension {
+    const monoFont =
+      '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace';
+    return EditorView.theme({
+      "&": { fontSize: `${fontSize}px`, fontFamily: monoFont },
+      ".cm-scroller": { fontFamily: monoFont, lineHeight: "1.65" },
+      ".cm-content": { fontFamily: monoFont },
+    });
+  }
+
+  private buildBaseExtensions(appearance: EditorAppearance): Extension[] {
+    return [
+      lineNumbers(),
+      highlightActiveLineGutter(),
+      history(),
+      foldGutter(),
+      drawSelection(),
+      bracketMatching(),
+      highlightActiveLine(),
+      highlightSelectionMatches(),
+      search({ top: true }),
+      this.wrapCompartment.of(appearance.lineWrapping ? EditorView.lineWrapping : []),
+      this.fontCompartment.of(this.buildFontTheme(appearance.fontSize)),
+      markdown({ base: markdownLanguage, codeLanguages: languages }),
+      this.themeCompartment.of(
+        appearance.theme === "dark" ? darkEditorTheme : lightEditorTheme
+      ),
+      this.syntaxCompartment.of(
+        appearance.theme === "dark"
+          ? syntaxHighlighting(darkHighlightStyle)
+          : syntaxHighlighting(defaultHighlightStyle)
+      ),
+      this.keymapCompartment.of(keymap.of(this.buildMarkdownKeymap(appearance.shortcuts))),
+      keymap.of([
+        ...searchKeymap,
+        ...historyKeymap,
+        indentWithTab,
+        ...defaultKeymap,
+      ]),
+      EditorView.updateListener.of((update) => {
+        if (this.suppressSelectionPopup) return;
+        if (update.docChanged) {
+          this.callbacks.onDocChanged(update.state, update.state.doc.toString());
+        }
+        if (update.selectionSet || update.docChanged) {
+          const head = update.state.selection.main.head;
+          const line = update.state.doc.lineAt(head);
+          this.callbacks.onCursorChanged(line.number, head - line.from + 1);
+          if (update.state.selection.main.empty) {
+            this.callbacks.onFloatingToolbarRequest(null);
+          }
+        }
+      }),
+      EditorView.domEventHandlers({
+        mousedown: () => {
+          this.callbacks.onFloatingToolbarRequest(null);
+          return false;
+        },
+        mouseup: (event, view) => {
+          this.lastPointerPos = { x: event.clientX, y: event.clientY };
+          window.requestAnimationFrame(() => this.emitFloatingToolbarIfNeeded(view));
+          return false;
+        },
+        keyup: (event, view) => {
+          if (event.shiftKey && !view.state.selection.main.empty) {
+            this.lastPointerPos = null;
+            this.emitFloatingToolbarIfNeeded(view);
+          } else if (event.key === "Escape") {
+            this.callbacks.onFloatingToolbarRequest(null);
+          }
+          return false;
+        },
+        paste: (event) => {
+          const items = event.clipboardData?.items;
+          if (!items) return false;
+          for (const item of Array.from(items)) {
+            if (item.type.startsWith("image/")) {
+              const file = item.getAsFile();
+              if (file) {
+                event.preventDefault();
+                const ext = item.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
+                const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+                const fileName = `paste-${stamp}.${ext}`;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  if (typeof reader.result === "string") {
+                    this.callbacks.onPasteImage(fileName, reader.result);
+                  }
+                };
+                reader.readAsDataURL(file);
+                return true;
+              }
+            }
+          }
+          return false;
+        },
+      }),
+    ];
+  }
+
+  private emitFloatingToolbarIfNeeded(view: EditorView): void {
+    const sel = view.state.selection.main;
+    const line = view.state.doc.lineAt(sel.head);
+    const inTable =
+      parseTableAtLine(
+        view.state.doc.toString().split("\n"),
+        line.number - 1,
+        sel.head - line.from
+      ) !== null;
+    const hasSelection = !sel.empty;
+
+    if (!hasSelection && !inTable) {
+      this.callbacks.onFloatingToolbarRequest(null);
+      return;
+    }
+
+    const anchorCoords = view.coordsAtPos(sel.from);
+    const headCoords = view.coordsAtPos(sel.to);
+    if (!anchorCoords && !headCoords && !this.lastPointerPos) return;
+
+    const top = Math.min(
+      anchorCoords?.top ?? this.lastPointerPos?.y ?? 100,
+      headCoords?.top ?? this.lastPointerPos?.y ?? 100
+    );
+    const bottom = Math.max(
+      anchorCoords?.bottom ?? this.lastPointerPos?.y ?? 120,
+      headCoords?.bottom ?? this.lastPointerPos?.y ?? 120
+    );
+    const left =
+      this.lastPointerPos?.x ??
+      ((anchorCoords?.left ?? 100) + (headCoords?.right ?? anchorCoords?.left ?? 100)) / 2;
+
+    this.callbacks.onFloatingToolbarRequest({
+      left,
+      top,
+      bottom,
+      hasSelection,
+      inTable,
+    });
+  }
+
+  public createState(content: string, appearance: EditorAppearance): EditorState {
+    return EditorState.create({
+      doc: content,
+      extensions: this.buildBaseExtensions(appearance),
+    });
+  }
+
+  public swapState(nextState: EditorState, appearance: EditorAppearance): void {
+    this.suppressSelectionPopup = true;
+    try {
+      this.view.setState(nextState);
+      this.applyAppearance(appearance);
+    } finally {
+      this.suppressSelectionPopup = false;
+    }
+  }
+
+  public applyAppearance(appearance: EditorAppearance): void {
+    this.view.dispatch({
+      effects: [
+        this.themeCompartment.reconfigure(
+          appearance.theme === "dark" ? darkEditorTheme : lightEditorTheme
+        ),
+        this.syntaxCompartment.reconfigure(
+          appearance.theme === "dark"
+            ? syntaxHighlighting(darkHighlightStyle)
+            : syntaxHighlighting(defaultHighlightStyle)
+        ),
+        this.fontCompartment.reconfigure(this.buildFontTheme(appearance.fontSize)),
+        this.wrapCompartment.reconfigure(appearance.lineWrapping ? EditorView.lineWrapping : []),
+        this.keymapCompartment.reconfigure(
+          keymap.of(this.buildMarkdownKeymap(appearance.shortcuts))
+        ),
+      ],
+    });
+  }
+
+  public jumpToLine(lineOneBased: number): void {
+    const doc = this.view.state.doc;
+    const clamped = Math.max(1, Math.min(lineOneBased, doc.lines));
+    const lineObj = doc.line(clamped);
+    this.view.dispatch({
+      selection: EditorSelection.cursor(lineObj.from),
+      effects: EditorView.scrollIntoView(lineObj.from, { y: "start", yMargin: 40 }),
+    });
+    this.view.focus();
+  }
+
+  public replaceDocumentText(nextText: string): void {
+    const current = this.view.state.doc.toString();
+    if (current === nextText) return;
+    this.view.dispatch({
+      changes: { from: 0, to: current.length, insert: nextText },
+    });
+  }
+
+  public toggleTaskAtLine(lineZeroBased: number, checked: boolean): void {
+    const doc = this.view.state.doc;
+    const lineNum = lineZeroBased + 1;
+    if (lineNum < 1 || lineNum > doc.lines) return;
+    const line = doc.line(lineNum);
+    const updated = checked
+      ? line.text.replace(/^(\s*[-*+]\s+\[)[ ](\])/, "$1x$2")
+      : line.text.replace(/^(\s*[-*+]\s+\[)[xX](\])/, "$1 $2");
+    if (updated !== line.text) {
+      this.view.dispatch({
+        changes: { from: line.from, to: line.to, insert: updated },
+        userEvent: "input",
+      });
+    }
+  }
+}

@@ -1,0 +1,397 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type mermaidType from "mermaid";
+import githubMarkdownLightCss from "github-markdown-css/github-markdown-light.css?raw";
+import githubMarkdownDarkCss from "github-markdown-css/github-markdown-dark.css?raw";
+import hljsLightCss from "highlight.js/styles/github.css?raw";
+import hljsDarkCss from "highlight.js/styles/github-dark.css?raw";
+import previewCssRaw from "../styles/preview.css?raw";
+import { t } from "../i18n";
+import { renderMarkdownToSafeHtml } from "./markdownEngine";
+
+const MERMAID_CACHE_MAX = 100;
+const mermaidCache = new Map<string, string>();
+let mermaidThemeInitialized: "default" | "dark" | null = null;
+let mermaidCounter = 0;
+
+function setMermaidCache(key: string, svg: string): void {
+  if (mermaidCache.size >= MERMAID_CACHE_MAX) {
+    const oldest = mermaidCache.keys().next().value;
+    if (oldest !== undefined) mermaidCache.delete(oldest);
+  }
+  mermaidCache.set(key, svg);
+}
+
+function simpleHash(str: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+let mermaidModulePromise: Promise<typeof mermaidType> | null = null;
+
+async function ensureMermaidTheme(theme: "light" | "dark"): Promise<typeof mermaidType> {
+  if (!mermaidModulePromise) {
+    mermaidModulePromise = import("mermaid").then((m) => m.default);
+  }
+  const mermaid = await mermaidModulePromise;
+  const target = theme === "dark" ? "dark" : "default";
+  if (mermaidThemeInitialized !== target) {
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: target,
+    });
+    mermaidThemeInitialized = target;
+  }
+  return mermaid;
+}
+
+function isRemoteOrDataUrl(src: string): boolean {
+  return (
+    src.startsWith("http://") ||
+    src.startsWith("https://") ||
+    src.startsWith("data:") ||
+    src.startsWith("blob:") ||
+    src.startsWith("asset:") ||
+    src.startsWith("#")
+  );
+}
+
+function resolveDocDir(docPath: string | null): string | null {
+  if (!docPath) return null;
+  const normalized = docPath.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  return idx >= 0 ? normalized.slice(0, idx) : null;
+}
+
+function resolveRelativeFsPath(baseDir: string, rel: string): string {
+  const cleanRel = rel.replace(/\\/g, "/");
+  if (/^[a-zA-Z]:\//.test(cleanRel) || cleanRel.startsWith("//")) {
+    return cleanRel;
+  }
+  const baseParts = baseDir.split("/");
+  const relParts = cleanRel.split("/");
+  for (const part of relParts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (baseParts.length > 1) baseParts.pop();
+    } else {
+      baseParts.push(part);
+    }
+  }
+  return baseParts.join("/");
+}
+
+function rewriteDomImageSources(container: HTMLElement, docPath: string | null): void {
+  const docDir = resolveDocDir(docPath);
+  const imgs = container.querySelectorAll("img");
+  imgs.forEach((img) => {
+    const raw = img.getAttribute("src");
+    if (!raw || isRemoteOrDataUrl(raw)) return;
+    let decoded = raw;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      decoded = raw;
+    }
+
+    if (/^[a-zA-Z]:[\\/]/.test(decoded)) {
+      img.setAttribute("src", convertFileSrc(decoded));
+    } else if (docDir) {
+      const joined = resolveRelativeFsPath(docDir, decoded);
+      img.setAttribute("src", convertFileSrc(joined));
+    }
+  });
+}
+
+export interface TocHeadingItem {
+  id: string;
+  text: string;
+  level: number;
+}
+
+export interface PreviewCallbacks {
+  onToggleTaskLine: (lineZeroBased: number, checked: boolean) => void;
+  onOpenImageLightbox: (src: string) => void;
+  onProgrammaticScroll?: () => void;
+  onHeadingsUpdated?: (headings: TocHeadingItem[]) => void;
+}
+
+export class PreviewRenderer {
+  private container: HTMLElement;
+  private callbacks: PreviewCallbacks;
+  private renderToken = 0;
+
+  constructor(container: HTMLElement, callbacks: PreviewCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.bindDelegatedEvents();
+  }
+
+  public scrollToAnchor(rawId: string): boolean {
+    const id = decodeURIComponent(rawId);
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(id)
+        : id.replace(/["\\]/g, "\\$&");
+    const targetEl =
+      this.container.querySelector<HTMLElement>(`[id="${escaped}"]`) ??
+      document.getElementById(id);
+    if (!targetEl) return false;
+
+    const scrollParent = this.container.parentElement;
+    if (scrollParent) {
+      const parentRect = scrollParent.getBoundingClientRect();
+      const targetRect = targetEl.getBoundingClientRect();
+      const targetTop = targetRect.top - parentRect.top + scrollParent.scrollTop - 24;
+      this.callbacks.onProgrammaticScroll?.();
+      scrollParent.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+    } else {
+      targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    targetEl.classList.remove("lm-anchor-flash");
+    void targetEl.offsetWidth;
+    targetEl.classList.add("lm-anchor-flash");
+    window.setTimeout(() => targetEl.classList.remove("lm-anchor-flash"), 900);
+    return true;
+  }
+
+  private bindDelegatedEvents(): void {
+    this.container.addEventListener("click", (e) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+
+      // Copy code button
+      const copyBtn = target.closest(".lm-copy-btn") as HTMLButtonElement | null;
+      if (copyBtn) {
+        const codeEl = copyBtn.closest(".lm-code-wrapper")?.querySelector("pre code");
+        if (codeEl) {
+          void navigator.clipboard.writeText(codeEl.textContent ?? "");
+          const orig = copyBtn.textContent;
+          copyBtn.textContent = t("preview.copied");
+          setTimeout(() => {
+            copyBtn.textContent = orig || t("preview.copy");
+          }, 1200);
+        }
+        return;
+      }
+
+      // Image lightbox
+      if (target.tagName === "IMG") {
+        const src = (target as HTMLImageElement).src;
+        if (src) {
+          this.callbacks.onOpenImageLightbox(src);
+        }
+        return;
+      }
+
+      // Anchor / footnote / external links
+      const link = target.closest("a") as HTMLAnchorElement | null;
+      if (link) {
+        const href = link.getAttribute("href");
+        if (!href) return;
+        if (href.startsWith("#")) {
+          e.preventDefault();
+          this.scrollToAnchor(href.slice(1));
+          return;
+        }
+        if (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("mailto:")) {
+          e.preventDefault();
+          void openUrl(href);
+        }
+      }
+    });
+
+    // Interactive GFM Task List checkboxes
+    this.container.addEventListener("change", (e) => {
+      const target = e.target as HTMLInputElement | null;
+      if (!target || !target.classList.contains("task-list-item-checkbox")) return;
+      const li = target.closest("li[data-line-start]") as HTMLElement | null;
+      const lineStr = li?.getAttribute("data-line-start");
+      if (lineStr !== null && lineStr !== undefined) {
+        const line = parseInt(lineStr, 10);
+        if (!Number.isNaN(line)) {
+          this.callbacks.onToggleTaskLine(line, target.checked);
+        }
+      }
+    });
+  }
+
+  public async render(
+    source: string,
+    docPath: string | null,
+    theme: "light" | "dark"
+  ): Promise<void> {
+    const token = ++this.renderToken;
+    const html = renderMarkdownToSafeHtml(source);
+    this.container.innerHTML = html;
+    rewriteDomImageSources(this.container, docPath);
+    this.emitHeadings();
+
+    await renderMermaidInElement(this.container, theme, () => token === this.renderToken);
+  }
+
+  private emitHeadings(): void {
+    if (!this.callbacks.onHeadingsUpdated) return;
+    const els = this.container.querySelectorAll<HTMLElement>("h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]");
+    const items: TocHeadingItem[] = [];
+    els.forEach((el) => {
+      const level = parseInt(el.tagName.slice(1), 10);
+      const text = (el.textContent ?? "").trim();
+      if (el.id && text) {
+        items.push({ id: el.id, text, level });
+      }
+    });
+    this.callbacks.onHeadingsUpdated(items);
+  }
+
+  public async renderForExport(
+    source: string,
+    docPath: string | null,
+    theme: "light" | "dark",
+    expandFrontMatter = true
+  ): Promise<string> {
+    const scratch = document.createElement("div");
+    scratch.innerHTML = renderMarkdownToSafeHtml(source);
+    if (expandFrontMatter) {
+      scratch.querySelectorAll("details.lm-frontmatter").forEach((el) => {
+        el.setAttribute("open", "");
+      });
+    }
+    rewriteDomImageSources(scratch, docPath);
+    await renderMermaidInElement(scratch, theme, () => true);
+    return scratch.innerHTML;
+  }
+}
+
+async function renderMermaidInElement(
+  root: HTMLElement,
+  theme: "light" | "dark",
+  isCurrent: () => boolean
+): Promise<void> {
+  const nodes = Array.from(
+    root.querySelectorAll<HTMLElement>(".lm-mermaid-container[data-mermaid]")
+  );
+  if (nodes.length === 0) return;
+
+  const mermaid = await ensureMermaidTheme(theme);
+
+  for (const node of nodes) {
+    if (!isCurrent()) return;
+    const encoded = node.getAttribute("data-mermaid");
+    if (!encoded) continue;
+    let code = "";
+    try {
+      code = decodeURIComponent(encoded);
+    } catch {
+      continue;
+    }
+
+    const key = `${theme}:${simpleHash(code)}`;
+    const cached = mermaidCache.get(key);
+    if (cached) {
+      node.innerHTML = cached;
+      continue;
+    }
+
+    try {
+      const id = `lm-mmd-${++mermaidCounter}`;
+      const { svg } = await mermaid.render(id, code);
+      if (!isCurrent()) return;
+      setMermaidCache(key, svg);
+      node.innerHTML = svg;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      node.innerHTML = `<div class="lm-mermaid-error">${t("preview.mermaidErr", { err: msg }).replace(/</g, "&lt;")}</div>`;
+    }
+  }
+}
+
+const fontDataUriCache = new Map<string, string>();
+let cachedKatexCss: string | null = null;
+
+async function urlToDataUri(url: string): Promise<string> {
+  const cached = fontDataUriCache.get(url);
+  if (cached) return cached;
+  try {
+    const resp = await fetch(url);
+    const blob = await resp.blob();
+    const dataUri = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result ?? url));
+      reader.readAsDataURL(blob);
+    });
+    fontDataUriCache.set(url, dataUri);
+    return dataUri;
+  } catch {
+    return url;
+  }
+}
+
+async function collectKatexCssWithFonts(): Promise<string> {
+  if (cachedKatexCss !== null) return cachedKatexCss;
+  const parts: string[] = [];
+
+  for (const sheet of Array.from(document.styleSheets)) {
+    let rules: CSSRuleList;
+    try {
+      rules = sheet.cssRules;
+    } catch {
+      continue;
+    }
+    const isKatexSheet = Array.from(rules).some(
+      (r) =>
+        (r instanceof CSSFontFaceRule && r.cssText.includes("KaTeX_")) ||
+        r.cssText.includes(".katex")
+    );
+    if (!isKatexSheet) continue;
+
+    for (const rule of Array.from(rules)) {
+      let cssText = rule.cssText;
+      if (rule instanceof CSSFontFaceRule) {
+        const matches = Array.from(cssText.matchAll(/url\(["']?([^"')]+)["']?\)/g));
+        for (const m of matches) {
+          const rawUrl = m[1];
+          if (!rawUrl.startsWith("data:")) {
+            const absUrl = new URL(rawUrl, sheet.href ?? window.location.href).href;
+            const inlined = await urlToDataUri(absUrl);
+            cssText = cssText.replace(rawUrl, inlined);
+          }
+        }
+      }
+      parts.push(cssText);
+    }
+  }
+
+  cachedKatexCss = parts.join("\n");
+  return cachedKatexCss;
+}
+
+export function getThemeStylesCss(theme: "light" | "dark"): {
+  markdownCss: string;
+  hljsCss: string;
+} {
+  return {
+    markdownCss: theme === "dark" ? githubMarkdownDarkCss : githubMarkdownLightCss,
+    hljsCss: theme === "dark" ? hljsDarkCss : hljsLightCss,
+  };
+}
+
+/**
+ * Build clean isolated CSS for standalone HTML / PDF / PNG export without leaking app shell layout rules.
+ */
+export async function collectExportStylesCss(theme: "light" | "dark"): Promise<string> {
+  const katexCss = await collectKatexCssWithFonts();
+  const { markdownCss: mdCss, hljsCss: hlCss } = getThemeStylesCss(theme);
+  const varsCss =
+    theme === "dark"
+      ? `:root { --bg-surface: #0d1117; --bg-elevated: #161b22; --bg-hover: #30363d; --border: #30363d; --border-light: #21262d; --text-primary: #e6edf3; --text-secondary: #9da7b3; --text-muted: #7d8590; --accent: #2f81f7; }`
+      : `:root { --bg-surface: #ffffff; --bg-elevated: #f6f8fa; --bg-hover: #eaeef2; --border: #d0d7de; --border-light: #d8dee4; --text-primary: #1f2328; --text-secondary: #59636e; --text-muted: #6e7781; --accent: #0969da; }`;
+
+  return [varsCss, mdCss, hlCss, katexCss, previewCssRaw].join("\n");
+}

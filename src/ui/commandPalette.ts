@@ -1,0 +1,178 @@
+import { I18nKey, t } from "../i18n";
+
+export interface CommandItem {
+  id: string;
+  labelKey: I18nKey;
+}
+
+export const COMMAND_LIST: CommandItem[] = [
+  { id: "file:new", labelKey: "cmd.file:new" },
+  { id: "file:open", labelKey: "cmd.file:open" },
+  { id: "file:save", labelKey: "cmd.file:save" },
+  { id: "file:save-as", labelKey: "cmd.file:save-as" },
+  { id: "file:close", labelKey: "cmd.file:close" },
+  { id: "file:reopen", labelKey: "cmd.file:reopen" },
+  { id: "edit:undo", labelKey: "cmd.edit:undo" },
+  { id: "edit:redo", labelKey: "cmd.edit:redo" },
+  { id: "edit:find", labelKey: "cmd.edit:find" },
+  { id: "edit:indent", labelKey: "cmd.edit:indent" },
+  { id: "edit:outdent", labelKey: "cmd.edit:outdent" },
+  { id: "app:settings", labelKey: "cmd.app:settings" },
+  { id: "export:html", labelKey: "cmd.export:html" },
+  { id: "export:pdf", labelKey: "cmd.export:pdf" },
+  { id: "export:png", labelKey: "cmd.export:png" },
+  { id: "fmt:bold", labelKey: "cmd.fmt:bold" },
+  { id: "fmt:italic", labelKey: "cmd.fmt:italic" },
+  { id: "fmt:underline", labelKey: "cmd.fmt:underline" },
+  { id: "fmt:highlight", labelKey: "cmd.fmt:highlight" },
+  { id: "fmt:strike", labelKey: "cmd.fmt:strike" },
+  { id: "fmt:sup", labelKey: "cmd.fmt:sup" },
+  { id: "fmt:sub", labelKey: "cmd.fmt:sub" },
+  { id: "fmt:code", labelKey: "cmd.fmt:code" },
+  { id: "fmt:clear", labelKey: "cmd.fmt:clear" },
+  { id: "fmt:codeblock", labelKey: "cmd.fmt:codeblock" },
+  { id: "fmt:link", labelKey: "cmd.fmt:link" },
+  { id: "fmt:image", labelKey: "cmd.fmt:image" },
+  { id: "fmt:toc-marker", labelKey: "cmd.fmt:toc-marker" },
+  { id: "fmt:toc-static", labelKey: "cmd.fmt:toc-static" },
+  { id: "fmt:frontmatter", labelKey: "cmd.fmt:frontmatter" },
+  { id: "fmt:details", labelKey: "cmd.fmt:details" },
+  { id: "fmt:h1", labelKey: "cmd.fmt:h1" },
+  { id: "fmt:h2", labelKey: "cmd.fmt:h2" },
+  { id: "fmt:h3", labelKey: "cmd.fmt:h3" },
+  { id: "fmt:ul", labelKey: "cmd.fmt:ul" },
+  { id: "fmt:ol", labelKey: "cmd.fmt:ol" },
+  { id: "fmt:task", labelKey: "cmd.fmt:task" },
+  { id: "fmt:quote", labelKey: "cmd.fmt:quote" },
+  { id: "fmt:hr", labelKey: "cmd.fmt:hr" },
+  { id: "fmt:math", labelKey: "cmd.fmt:math" },
+  { id: "fmt:mermaid-flow", labelKey: "cmd.fmt:mermaid-flow" },
+  { id: "fmt:mermaid-seq", labelKey: "cmd.fmt:mermaid-seq" },
+  { id: "fmt:mermaid-gantt", labelKey: "cmd.fmt:mermaid-gantt" },
+  { id: "fmt:alert-note", labelKey: "cmd.fmt:alert-note" },
+  { id: "fmt:alert-tip", labelKey: "cmd.fmt:alert-tip" },
+  { id: "fmt:alert-important", labelKey: "cmd.fmt:alert-important" },
+  { id: "fmt:alert-warning", labelKey: "cmd.fmt:alert-warning" },
+  { id: "fmt:alert-caution", labelKey: "cmd.fmt:alert-caution" },
+  { id: "table:insert", labelKey: "cmd.table:insert" },
+  { id: "table:format", labelKey: "cmd.table:format" },
+  { id: "table:align-matrix", labelKey: "cmd.table:align-matrix" },
+  { id: "table:row-above", labelKey: "cmd.table:row-above" },
+  { id: "table:row-below", labelKey: "cmd.table:row-below" },
+  { id: "table:row-delete", labelKey: "cmd.table:row-delete" },
+  { id: "table:row-align-left", labelKey: "cmd.table:row-align-left" },
+  { id: "table:row-align-center", labelKey: "cmd.table:row-align-center" },
+  { id: "table:row-align-right", labelKey: "cmd.table:row-align-right" },
+  { id: "table:row-align-clear", labelKey: "cmd.table:row-align-clear" },
+  { id: "table:col-left", labelKey: "cmd.table:col-left" },
+  { id: "table:col-right", labelKey: "cmd.table:col-right" },
+  { id: "table:col-delete", labelKey: "cmd.table:col-delete" },
+  { id: "table:align-left", labelKey: "cmd.table:align-left" },
+  { id: "table:align-center", labelKey: "cmd.table:align-center" },
+  { id: "table:align-right", labelKey: "cmd.table:align-right" },
+  { id: "table:cell-align-left", labelKey: "cmd.table:cell-align-left" },
+  { id: "table:cell-align-center", labelKey: "cmd.table:cell-align-center" },
+  { id: "table:cell-align-right", labelKey: "cmd.table:cell-align-right" },
+  { id: "table:cell-align-clear", labelKey: "cmd.table:cell-align-clear" },
+  { id: "view:editor", labelKey: "cmd.view:editor" },
+  { id: "view:split", labelKey: "cmd.view:split" },
+  { id: "view:preview", labelKey: "cmd.view:preview" },
+  { id: "view:compare", labelKey: "cmd.view:compare" },
+  { id: "view:toc", labelKey: "cmd.view:toc" },
+  { id: "view:theme", labelKey: "cmd.view:theme" },
+];
+
+export interface CommandPaletteDeps {
+  getShortcuts: () => Record<string, string>;
+  onExecute: (cmdId: string) => void;
+  onCloseFocus: () => void;
+}
+
+/**
+ * Manages the searchable command palette overlay and keyboard selection.
+ */
+export class CommandPaletteController {
+  private elOverlay = document.getElementById("palette-overlay")!;
+  private elInput = document.getElementById("palette-input") as HTMLInputElement;
+  private elList = document.getElementById("palette-list")!;
+  private selectedIndex = 0;
+
+  constructor(private deps: CommandPaletteDeps) {
+    this.bindEvents();
+  }
+
+  public open(): void {
+    this.elInput.value = "";
+    this.selectedIndex = 0;
+    this.render("");
+    this.elOverlay.classList.remove("hidden");
+    this.elInput.focus();
+  }
+
+  private render(query: string): void {
+    const q = query.trim().toLowerCase();
+    const filtered = COMMAND_LIST.filter((c) => {
+      const label = t(c.labelKey);
+      return label.toLowerCase().includes(q) || c.id.toLowerCase().includes(q);
+    });
+    this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, filtered.length - 1));
+    this.elList.innerHTML = "";
+    const shortcuts = this.deps.getShortcuts();
+
+    filtered.forEach((item, idx) => {
+      const li = document.createElement("li");
+      if (idx === this.selectedIndex) li.classList.add("selected");
+
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = t(item.labelKey);
+      li.appendChild(labelSpan);
+
+      const sc = shortcuts[item.id];
+      if (sc) {
+        const scSpan = document.createElement("span");
+        scSpan.className = "palette-shortcut";
+        scSpan.textContent = sc;
+        li.appendChild(scSpan);
+      }
+
+      li.addEventListener("click", () => {
+        this.elOverlay.classList.add("hidden");
+        this.deps.onExecute(item.id);
+      });
+      this.elList.appendChild(li);
+    });
+  }
+
+  private bindEvents(): void {
+    this.elInput.addEventListener("input", () => {
+      this.selectedIndex = 0;
+      this.render(this.elInput.value);
+    });
+
+    this.elInput.addEventListener("keydown", (e) => {
+      const items = this.elList.querySelectorAll("li");
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        this.selectedIndex = Math.min(items.length - 1, this.selectedIndex + 1);
+        this.render(this.elInput.value);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        this.selectedIndex = Math.max(0, this.selectedIndex - 1);
+        this.render(this.elInput.value);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const selected = items[this.selectedIndex] as HTMLElement | undefined;
+        selected?.click();
+      } else if (e.key === "Escape") {
+        this.elOverlay.classList.add("hidden");
+        this.deps.onCloseFocus();
+      }
+    });
+
+    this.elOverlay.addEventListener("click", (e) => {
+      if (e.target === this.elOverlay) {
+        this.elOverlay.classList.add("hidden");
+      }
+    });
+  }
+}
