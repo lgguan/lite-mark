@@ -129,6 +129,22 @@ export function matchLineStartSlash(
   return { slashStart: m[1].length, query: m[2] };
 }
 
+const PAIR_WRAP_MAP: Record<string, string> = {
+  "*": "*",
+  _: "_",
+  "`": "`",
+  "~": "~",
+  "=": "=",
+  "(": ")",
+  "[": "]",
+};
+
+export function tryWrapSelectionText(selected: string, keyChar: string): string | null {
+  const closeChar = PAIR_WRAP_MAP[keyChar];
+  if (!closeChar) return null;
+  return `${keyChar}${selected}${closeChar}`;
+}
+
 export interface EditorAppearance {
   theme: "light" | "dark";
   fontSize: number;
@@ -243,6 +259,17 @@ export class EditorManager {
           : syntaxHighlighting(defaultHighlightStyle)
       ),
       this.keymapCompartment.of(keymap.of(this.buildMarkdownKeymap(appearance.shortcuts))),
+      EditorView.inputHandler.of((view, from, to, text) => {
+        if (view.composing || from >= to) return false;
+        const wrapped = tryWrapSelectionText(view.state.doc.sliceString(from, to), text);
+        if (!wrapped) return false;
+        view.dispatch({
+          changes: { from, to, insert: wrapped },
+          selection: EditorSelection.range(from + 1, to + 1),
+          userEvent: "input",
+        });
+        return true;
+      }),
       Prec.highest(
         keymap.of([
           {

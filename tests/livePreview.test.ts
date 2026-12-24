@@ -2,7 +2,11 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { describe, expect, it, vi } from "vitest";
-import { EditorManager, matchLineStartSlash } from "../src/editor/editorManager";
+import {
+  EditorManager,
+  matchLineStartSlash,
+  tryWrapSelectionText,
+} from "../src/editor/editorManager";
 import { applyFormatToInputElement } from "../src/editor/markdownCommands";
 import {
   createLivePreviewExtension,
@@ -16,8 +20,15 @@ import {
   selectionOverlapsRange,
 } from "../src/editor/livePreview";
 import { COMMAND_LIST, getSlashCommands } from "../src/ui/commandPalette";
-import { extractTocHeadings } from "../src/preview/markdownEngine";
-import { resolveMarkdownImageSrc } from "../src/preview/previewRenderer";
+import {
+  extractTocHeadings,
+  renderMarkdownToSafeHtml,
+} from "../src/preview/markdownEngine";
+import {
+  PreviewRenderer,
+  formatMarkdownImageSnippet,
+  resolveMarkdownImageSrc,
+} from "../src/preview/previewRenderer";
 import { defaultSettings, loadUserSettings } from "../src/state/settingsStore";
 
 function createTestEditorState(doc: string, cursorPos = 0): EditorState {
@@ -464,5 +475,67 @@ describe("livePreview helpers", () => {
     expect(host.querySelector(".cm-lp-strong")?.textContent).toBe("kept bold");
     mgr.view.destroy();
     host.remove();
+  });
+
+  it("supports spaced image destinations, selection pair-wrapping, and rich-text HTML copy", async () => {
+    const win = window as unknown as {
+      __TAURI_INTERNALS__?: { convertFileSrc: (p: string) => string };
+    };
+    const prevTauri = win.__TAURI_INTERNALS__;
+    win.__TAURI_INTERNALS__ = {
+      convertFileSrc: (p: string) => `http://asset.localhost/${encodeURIComponent(p)}`,
+    };
+    try {
+      const snippet = formatMarkdownImageSnippet("shot", "C:\\My Docs\\a b.png");
+      expect(snippet).toBe("![shot](<C:\\My Docs\\a b.png>)");
+      expect(resolveMarkdownImageSrc("<assets/my pic.png>", "C:\\Docs\\note.md")).toContain(
+        "my%20pic.png"
+      );
+
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const view = new EditorView({
+        parent: host,
+        state: EditorState.create({
+          doc: `Top line\n\n${snippet}`,
+          selection: EditorSelection.cursor(0),
+          extensions: [
+            markdown({ base: markdownLanguage }),
+            createLivePreviewExtension({
+              getDocPath: () => "C:\\Docs\\note.md",
+              getTheme: () => "light",
+              onToggleTaskAtLine: vi.fn(),
+              onOpenLink: vi.fn(),
+              onOpenImageLightbox: vi.fn(),
+            }),
+          ],
+        }),
+      });
+      expect(host.querySelector(".cm-lp-image")).not.toBeNull();
+      view.destroy();
+
+      expect(tryWrapSelectionText("word", "*")).toBe("*word*");
+      expect(tryWrapSelectionText("word", "(")).toBe("(word)");
+      expect(tryWrapSelectionText("word", "a")).toBeNull();
+
+      const renderer = new PreviewRenderer(host, {
+        onToggleTaskLine: () => {},
+        onOpenImageLightbox: () => {},
+      });
+      const rich = await renderer.renderRichTextHtml("**Hi** [link](https://example.com)", null);
+      expect(rich).toContain("<strong>Hi</strong>");
+      expect(rich).toContain("color:#1f2328");
+
+      const winSafe = renderMarkdownToSafeHtml(
+        "![image](C:\\Users\\N.Liu\\AppData\\Local\\LiteMark\\temp_assets\\paste-2026-12-24T09-28-19.png)\n\n<img src=\"javascript:alert(1)\" alt=\"xss\"><a href=\"javascript:alert(1)\">xss</a>"
+      );
+      expect(winSafe).toContain("src=\"C:%5CUsers%5CN.Liu%5C");
+      expect(winSafe).not.toContain("javascript:");
+
+      host.remove();
+    } finally {
+      if (prevTauri === undefined) delete win.__TAURI_INTERNALS__;
+      else win.__TAURI_INTERNALS__ = prevTauri;
+    }
   });
 });

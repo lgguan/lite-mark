@@ -1506,7 +1506,9 @@ function buildViewportInlineDecorations(
           }
         } else if (node.name === "Link") {
           const raw = doc.sliceString(node.from, node.to);
-          const m = !raw.includes("\n") ? raw.match(/^\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/) : null;
+          const m = !raw.includes("\n")
+            ? raw.match(/^\[([^\]]+)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)$/)
+            : null;
           if (m) {
             decos.push(Decoration.mark({ class: "cm-lp-link" }).range(node.from, node.to));
             addProtectedSpan(codeSpans, node.from + 1 + m[1].length, node.to);
@@ -1523,14 +1525,17 @@ function buildViewportInlineDecorations(
         } else if (node.name === "Image") {
           if (!selectionOverlapsRange(sel, node.from, node.to)) {
             const raw = doc.sliceString(node.from, node.to);
-            const m = !raw.includes("\n") ? raw.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/) : null;
+            const m = !raw.includes("\n")
+              ? raw.match(/^!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)$/)
+              : null;
             if (m) {
-              const resolved = resolveMarkdownImageSrc(m[2], docPath);
+              const rawSrc = m[2] ?? m[3] ?? "";
+              const resolved = resolveMarkdownImageSrc(rawSrc, docPath);
               addReplace(
                 node.from,
                 node.to,
                 Decoration.replace({
-                  widget: new ImageWidget(m[2], m[1], resolved, deps.onOpenImageLightbox),
+                  widget: new ImageWidget(rawSrc, m[1], resolved, deps.onOpenImageLightbox),
                 })
               );
             }
@@ -1709,14 +1714,14 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
           const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
           if (pos === null) return false;
           const line = view.state.doc.lineAt(pos);
-          const linkRegex = /\[[^\]]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+          const linkRegex = /\[[^\]]+\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)/g;
           let m: RegExpExecArray | null;
           while ((m = linkRegex.exec(line.text)) !== null) {
             const from = line.from + m.index;
             const to = from + m[0].length;
             if (pos >= from && pos <= to) {
               event.preventDefault();
-              deps.onOpenLink(m[1]);
+              deps.onOpenLink(m[1] ?? m[2] ?? "");
               return true;
             }
           }

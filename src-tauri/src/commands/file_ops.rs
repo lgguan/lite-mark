@@ -305,7 +305,7 @@ fn save_image_bytes(
     if let Some(prefix) = markdown_prefix {
         Ok(format!("{prefix}/{file_name}"))
     } else {
-        Ok(final_path.to_string_lossy().into_owned())
+        Ok(final_path.to_string_lossy().replace('\\', "/"))
     }
 }
 
@@ -579,6 +579,31 @@ pub fn clear_draft(tab_id: String) -> Result<(), String> {
     Ok(())
 }
 
+fn prune_drafts_in_dir(dir: &Path, active_tab_ids: &[String]) -> Result<usize, String> {
+    let active: std::collections::HashSet<&str> =
+        active_tab_ids.iter().map(String::as_str).collect();
+    let mut removed = 0;
+    let read_dir = fs::read_dir(dir).map_err(|e| e.to_string())?;
+    for item in read_dir.flatten() {
+        let path = item.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !active.contains(stem) && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn prune_drafts(active_tab_ids: Vec<String>) -> Result<usize, String> {
+    prune_drafts_in_dir(&drafts_dir(), &active_tab_ids)
+}
+
 /// Create `lm.exe` next to `litemark.exe` (hardlink or copy) without admin privileges.
 #[tauri::command]
 pub fn ensure_lm_executable() -> Result<CliSetupResult, String> {
@@ -699,6 +724,13 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].rel_path, "sub/nested.md");
         assert_eq!(hits[0].line, 2);
+
+        fs::write(dir.join("tab-keep.json"), "{}").unwrap();
+        fs::write(dir.join("tab-stale.json"), "{}").unwrap();
+        let pruned = prune_drafts_in_dir(&dir, &["tab-keep".to_string()]).unwrap();
+        assert_eq!(pruned, 1);
+        assert!(dir.join("tab-keep.json").exists());
+        assert!(!dir.join("tab-stale.json").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -86,23 +86,38 @@ function resolveRelativeFsPath(baseDir: string, rel: string): string {
   return baseParts.join("/");
 }
 
+export function formatMarkdownImageSnippet(alt: string, dest: string): string {
+  const cleaned = dest.trim();
+  const wrapped =
+    /[\s()]/.test(cleaned) && !(cleaned.startsWith("<") && cleaned.endsWith(">"))
+      ? `<${cleaned}>`
+      : cleaned;
+  return `![${alt}](${wrapped})`;
+}
+
 export function resolveMarkdownImageSrc(raw: string, docPath: string | null): string {
-  if (!raw || isRemoteOrDataUrl(raw)) return raw;
-  let decoded = raw;
+  if (!raw) return raw;
+  const unwrapped = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
+  if (!unwrapped || isRemoteOrDataUrl(unwrapped)) return unwrapped;
+  let decoded = unwrapped;
   try {
-    decoded = decodeURIComponent(raw);
+    decoded = decodeURIComponent(unwrapped);
   } catch {
-    decoded = raw;
+    decoded = unwrapped;
   }
 
-  if (/^[a-zA-Z]:[\\/]/.test(decoded)) {
-    return convertFileSrc(decoded);
+  try {
+    if (/^[a-zA-Z]:[\\/]/.test(decoded)) {
+      return convertFileSrc(decoded.replace(/\\/g, "/"));
+    }
+    const docDir = resolveDocDir(docPath);
+    if (docDir) {
+      return convertFileSrc(resolveRelativeFsPath(docDir, decoded));
+    }
+  } catch {
+    return unwrapped;
   }
-  const docDir = resolveDocDir(docPath);
-  if (docDir) {
-    return convertFileSrc(resolveRelativeFsPath(docDir, decoded));
-  }
-  return raw;
+  return unwrapped;
 }
 
 function rewriteDomImageSources(container: HTMLElement, docPath: string | null): void {
@@ -277,6 +292,11 @@ export class PreviewRenderer {
     await renderMermaidInElement(scratch, theme, () => true);
     return scratch.innerHTML;
   }
+
+  public async renderRichTextHtml(source: string, docPath: string | null): Promise<string> {
+    const bodyHtml = await this.renderForExport(source, docPath, "light", false);
+    return `<div style="font-family:'Segoe UI','Microsoft YaHei UI',system-ui,sans-serif;font-size:15px;line-height:1.7;color:#1f2328;"><style>.lm-copy-btn{display:none!important;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #d0d7de;padding:6px 12px;}pre{background:#f6f8fa;padding:12px;border-radius:6px;}blockquote{border-left:4px solid #d0d7de;padding:0 12px;color:#59636e;}</style>${bodyHtml}</div>`;
+  }
 }
 
 export async function renderMermaidCached(
@@ -396,16 +416,24 @@ export function getThemeStylesCss(theme: "light" | "dark"): {
   };
 }
 
-/**
- * Build clean isolated CSS for standalone HTML / PDF / PNG export without leaking app shell layout rules.
- */
-export async function collectExportStylesCss(theme: "light" | "dark"): Promise<string> {
-  const katexCss = await collectKatexCssWithFonts();
+export function collectThemeVariantCss(theme: "light" | "dark"): string {
   const { markdownCss: mdCss, hljsCss: hlCss } = getThemeStylesCss(theme);
   const varsCss =
     theme === "dark"
       ? `:root { --bg-surface: #0d1117; --bg-elevated: #161b22; --bg-hover: #30363d; --border: #30363d; --border-light: #21262d; --text-primary: #e6edf3; --text-secondary: #9da7b3; --text-muted: #7d8590; --accent: #2f81f7; }`
       : `:root { --bg-surface: #ffffff; --bg-elevated: #f6f8fa; --bg-hover: #eaeef2; --border: #d0d7de; --border-light: #d8dee4; --text-primary: #1f2328; --text-secondary: #59636e; --text-muted: #6e7781; --accent: #0969da; }`;
+  return [varsCss, mdCss, hlCss].join("\n");
+}
 
-  return [varsCss, mdCss, hlCss, katexCss, previewCssRaw].join("\n");
+export async function collectExportBaseCss(): Promise<string> {
+  const katexCss = await collectKatexCssWithFonts();
+  return [katexCss, previewCssRaw].join("\n");
+}
+
+/**
+ * Build clean isolated CSS for standalone HTML / PDF / PNG export without leaking app shell layout rules.
+ */
+export async function collectExportStylesCss(theme: "light" | "dark"): Promise<string> {
+  const base = await collectExportBaseCss();
+  return [collectThemeVariantCss(theme), base].join("\n");
 }

@@ -378,6 +378,8 @@ export function renderMarkdownToSafeHtml(source: string): string {
     ],
     FORBID_TAGS: ["script", "iframe", "object", "embed", "form"],
     FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover"],
+    ALLOWED_URI_REGEXP:
+      /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|data|asset|blob):|(?:[a-z]:(?:\/|\\|%2f|%5c))|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
   });
 }
 

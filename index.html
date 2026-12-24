@@ -76,6 +76,8 @@
               <button data-cmd="export:html" data-i18n="toolbar.exportHtml">导出单文件 HTML...</button>
               <button data-cmd="export:pdf" data-i18n="toolbar.exportPdf">导出矢量 PDF...</button>
               <button data-cmd="export:png" data-i18n="toolbar.exportPng">导出长图 PNG...</button>
+              <hr />
+              <button data-cmd="edit:copy-rich-text" data-i18n="toolbar.copyRichText">复制为富文本（带样式）</button>
             </div>
           </div>
           <button data-cmd="edit:undo" class="tb-icon-btn" title="撤销 (Ctrl+Z)" data-i18n-tooltip="toolbar.undo">
@@ -249,6 +251,7 @@
           <div class="toc-header">
             <span id="ws-folder-name" class="ws-folder-name" data-i18n="ws.title">工作区</span>
             <div class="ws-header-actions">
+              <button id="btn-ws-refresh" class="icon-btn" title="刷新文件夹目录" data-i18n-tooltip="ws.refresh">↻</button>
               <button id="btn-ws-new" class="icon-btn" title="在工作区新建 Markdown 文件" data-i18n-tooltip="ws.newFile">+</button>
               <button id="btn-ws-open" class="icon-btn" title="打开文件夹..." data-i18n-tooltip="ws.openFolder">📂</button>
               <button id="btn-ws-collapse" class="icon-btn" title="收起文件工作区" data-i18n-tooltip="ws.collapse">✕</button>
@@ -259,6 +262,7 @@
           </div>
           <div id="ws-tree" class="toc-list"></div>
         </aside>
+        <div id="ws-resizer" class="split-resizer hidden" title="拖拽调整工作区宽度" data-i18n-tooltip="workspace.splitResizer"></div>
 
         <div id="primary-pane-wrap" class="primary-pane-wrap">
           <div id="compare-left-bar" class="compare-bar hidden">

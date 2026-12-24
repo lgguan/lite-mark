@@ -18,6 +18,9 @@ pub struct ExportPayload {
     pub doc_path: Option<String>,
     pub inline_images: bool,
     pub lang: Option<String>,
+    pub include_toc: Option<bool>,
+    pub light_styles_css: Option<String>,
+    pub dark_styles_css: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -226,6 +229,94 @@ pub fn build_standalone_html(payload: &ExportPayload, force_inline_images: bool)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("zh-CN");
+    let show_toc = payload.include_toc.unwrap_or(false);
+    let toc_label = if lang_attr.starts_with("en") { "Outline" } else { "目录" };
+    let toc_html = if show_toc {
+        format!(
+            r##"<aside id="lm-exp-toc" class="lm-exp-toc"><div class="lm-exp-toc-head"><span>{toc_label}</span><button id="lm-exp-theme" type="button" title="Light / Dark">☀/🌙</button></div><nav id="lm-exp-toc-list"></nav></aside>
+<button id="lm-exp-toc-toggle" type="button" class="lm-exp-toc-toggle" title="{toc_label}">☰</button>"##
+        )
+    } else {
+        String::new()
+    };
+    let toc_css = if show_toc {
+        r##"
+.lm-exp-toc { position: fixed; top: 16px; left: 16px; width: 230px; max-height: calc(100vh - 32px); overflow-y: auto; padding: 10px 12px; border: 1px solid var(--border, #d0d7de); border-radius: 8px; background: var(--bg-elevated, #f6f8fa); font-size: 12px; z-index: 50; box-sizing: border-box; }
+.lm-exp-toc.collapsed { display: none; }
+.lm-exp-toc-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border-light, #d8dee4); }
+.lm-exp-toc-head button, .lm-exp-toc-toggle { border: 1px solid var(--border, #d0d7de); background: var(--bg-surface, #fff); color: inherit; border-radius: 4px; cursor: pointer; padding: 2px 6px; font-size: 12px; }
+.lm-exp-toc a { display: block; padding: 3px 4px; color: inherit; text-decoration: none; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.82; }
+.lm-exp-toc a:hover { background: var(--bg-hover, rgba(128,128,128,0.14)); opacity: 1; }
+.lm-exp-toc-toggle { position: fixed; top: 16px; left: 16px; z-index: 60; display: none; }
+.lm-exp-toc.collapsed + .lm-exp-toc-toggle { display: inline-flex; }
+@media (min-width: 1380px) { .export-container.has-toc { margin-left: 270px; } }
+@media (max-width: 1100px) { .lm-exp-toc { display: none; } .lm-exp-toc:not(.open) + .lm-exp-toc-toggle { display: inline-flex; } .lm-exp-toc.open { display: block; } }
+html[data-theme="dark"], html[data-theme="dark"] body { background: #0d1117 !important; color: #e6edf3 !important; --bg-surface: #0d1117; --bg-elevated: #161b22; --border: #30363d; --border-light: #21262d; }
+html[data-theme="light"], html[data-theme="light"] body { background: #ffffff !important; color: #1f2328 !important; --bg-surface: #ffffff; --bg-elevated: #f6f8fa; --border: #d0d7de; --border-light: #d8dee4; }
+@media print { .lm-exp-toc, .lm-exp-toc-toggle { display: none !important; } .export-container.has-toc { margin-left: 0 !important; } }
+"##
+    } else {
+        ""
+    };
+    let toc_script = if show_toc {
+        r##"
+(function () {
+  var toc = document.getElementById("lm-exp-toc");
+  var list = document.getElementById("lm-exp-toc-list");
+  var toggle = document.getElementById("lm-exp-toc-toggle");
+  var themeBtn = document.getElementById("lm-exp-theme");
+  var headings = document.querySelectorAll(".export-container h1[id], .export-container h2[id], .export-container h3[id], .export-container h4[id]");
+  if (list && headings.length > 0) {
+    var minLvl = 6;
+    headings.forEach(function (h) { var l = parseInt(h.tagName.slice(1), 10); if (l < minLvl) minLvl = l; });
+    headings.forEach(function (h) {
+      var a = document.createElement("a");
+      a.href = "#" + h.id;
+      a.textContent = (h.textContent || "").trim();
+      var lvl = parseInt(h.tagName.slice(1), 10);
+      a.style.paddingLeft = (4 + (lvl - minLvl) * 12) + "px";
+      list.appendChild(a);
+    });
+  } else if (toc) {
+    toc.classList.add("collapsed");
+  }
+  if (toggle && toc) {
+    toggle.addEventListener("click", function () {
+      toc.classList.toggle("collapsed");
+      toc.classList.toggle("open");
+    });
+  }
+  if (themeBtn) {
+    themeBtn.addEventListener("click", function () {
+      var root = document.documentElement;
+      var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      var l = document.getElementById("lm-theme-light");
+      var d = document.getElementById("lm-theme-dark");
+      if (l) l.media = next === "dark" ? "not all" : "all";
+      if (d) d.media = next === "dark" ? "all" : "not all";
+    });
+  }
+})();
+"##
+    } else {
+        ""
+    };
+    let container_cls = if show_toc {
+        "export-container markdown-body has-toc"
+    } else {
+        "export-container markdown-body"
+    };
+    let theme_styles_html = match (&payload.light_styles_css, &payload.dark_styles_css) {
+        (Some(light_css), Some(dark_css)) => {
+            let light_media = if theme_attr == "dark" { "not all" } else { "all" };
+            let dark_media = if theme_attr == "dark" { "all" } else { "not all" };
+            format!(
+                "<style id=\"lm-theme-light\" media=\"{light_media}\">\n{light_css}\n</style>\n<style id=\"lm-theme-dark\" media=\"{dark_media}\">\n{dark_css}\n</style>"
+            )
+        }
+        _ => String::new(),
+    };
 
     format!(
         r##"<!doctype html>
@@ -234,6 +325,7 @@ pub fn build_standalone_html(payload: &ExportPayload, force_inline_images: bool)
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>{title}</title>
+{theme_styles_html}
 <style>
 {styles}
 html, body {{
@@ -279,6 +371,7 @@ html, body {{
   max-width: 100% !important;
   height: auto !important;
 }}
+{toc_css}
 @media print {{
   html, body {{
     background: {bg} !important;
@@ -311,10 +404,12 @@ html, body {{
 </style>
 </head>
 <body>
-<main class="export-container markdown-body">
+{toc_html}
+<main class="{container_cls}">
 {body}
 </main>
 <script>
+{toc_script}
 document.addEventListener("click", function (e) {{
   var link = e.target && e.target.closest ? e.target.closest('a[href^="#"]') : null;
   if (!link) return;
@@ -759,10 +854,13 @@ mod tests {
             title: "测试文档 <1>".into(),
             body_html: r#"<p><img src="assets/dot.png" alt="dot"></p>"#.into(),
             styles_css: "body { color: #111; }".into(),
-            theme: "light".into(),
+            theme: "dark".into(),
             doc_path: Some(doc.to_string_lossy().into_owned()),
             inline_images: true,
             lang: Some("en-US".into()),
+            include_toc: Some(true),
+            light_styles_css: Some(".markdown-body{color:#1f2328;}".into()),
+            dark_styles_css: Some(".markdown-body{color:#f0f6fc;}".into()),
         };
 
         let out = build_standalone_html(&payload, false);
@@ -770,6 +868,10 @@ mod tests {
         assert!(out.contains("测试文档 &lt;1&gt;"));
         assert!(out.contains("data:image/png;base64,"));
         assert!(out.contains("footnote-backref"));
+        assert!(out.contains("lm-exp-toc"));
+        assert!(out.contains("lm-exp-theme"));
+        assert!(out.contains(r#"<style id="lm-theme-light" media="not all">"#));
+        assert!(out.contains(r#"<style id="lm-theme-dark" media="all">"#));
 
         // Also test http://asset.localhost/ URL rewriting with spaces
         let spaced = dir.join("assets").join("my shot.png");

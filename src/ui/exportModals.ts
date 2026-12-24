@@ -5,7 +5,11 @@ import { message, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { flushActiveTableCell, focusTableCell, getActiveTableCellInput } from "../editor/livePreview";
 import { TableAlign, parseTableAtLine, runTableMutation } from "../editor/tableCommands";
 import { getLocale, t } from "../i18n";
-import { collectExportStylesCss } from "../preview/previewRenderer";
+import {
+  collectExportBaseCss,
+  collectExportStylesCss,
+  collectThemeVariantCss,
+} from "../preview/previewRenderer";
 import { ThemeMode } from "../state/tabStore";
 
 export interface ExportDocumentSource {
@@ -128,12 +132,18 @@ export class ExportModalsController {
     };
   }
 
-  private async buildPayload(inlineImages: boolean, exportTheme: ThemeMode) {
+  private async buildPayload(
+    inlineImages: boolean,
+    exportTheme: ThemeMode,
+    includeToc = false
+  ) {
     const doc = this.deps.getActiveDocument();
     if (!doc) throw new Error(t("export.noActiveDoc"));
 
     const bodyHtml = await this.deps.renderForExport(doc.source, doc.filePath, exportTheme);
-    const stylesCss = await collectExportStylesCss(exportTheme);
+    const stylesCss = includeToc
+      ? await collectExportBaseCss()
+      : await collectExportStylesCss(exportTheme);
 
     return {
       title: doc.title.replace(/\.[^.]+$/, ""),
@@ -143,6 +153,9 @@ export class ExportModalsController {
       docPath: doc.filePath,
       inlineImages,
       lang: getLocale(),
+      includeToc,
+      lightStylesCss: includeToc ? collectThemeVariantCss("light") : null,
+      darkStylesCss: includeToc ? collectThemeVariantCss("dark") : null,
     };
   }
 
@@ -162,6 +175,10 @@ export class ExportModalsController {
         <span>${t("export.htmlInlineImages")}</span>
         <input id="exp-inline-img" type="checkbox" checked />
       </label>
+      <label class="dialog-row">
+        <span>${t("export.htmlIncludeToc")}</span>
+        <input id="exp-html-toc" type="checkbox" checked />
+      </label>
     `;
     this.elModal.classList.remove("hidden");
     this.confirmHandler = async () => {
@@ -169,6 +186,7 @@ export class ExportModalsController {
       const exportTheme: ThemeMode =
         themeChoice === "current" ? this.deps.getActiveTheme() : (themeChoice as ThemeMode);
       const inlineImages = (document.getElementById("exp-inline-img") as HTMLInputElement).checked;
+      const includeToc = (document.getElementById("exp-html-toc") as HTMLInputElement).checked;
       this.elModal.classList.add("hidden");
       const doc = this.deps.getActiveDocument();
       const outPath = await saveDialog({
@@ -178,7 +196,7 @@ export class ExportModalsController {
       });
       if (!outPath) return;
       try {
-        const payload = await this.buildPayload(inlineImages, exportTheme);
+        const payload = await this.buildPayload(inlineImages, exportTheme, includeToc);
         await invoke("export_html", { outputPath: outPath, payload });
         await message(t("export.htmlSuccess", { path: outPath }), {
           title: t("export.successTitle"),

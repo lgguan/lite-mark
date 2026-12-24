@@ -19,6 +19,7 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "edit:find-in-workspace", labelKey: "cmd.edit:find-in-workspace" },
   { id: "edit:indent", labelKey: "cmd.edit:indent" },
   { id: "edit:outdent", labelKey: "cmd.edit:outdent" },
+  { id: "edit:copy-rich-text", labelKey: "cmd.edit:copy-rich-text" },
   { id: "app:quick-open", labelKey: "cmd.app:quick-open" },
   { id: "app:settings", labelKey: "cmd.app:settings" },
   { id: "export:html", labelKey: "cmd.export:html" },

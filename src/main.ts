@@ -40,6 +40,7 @@ import { extractTocHeadings, generateStaticMarkdownToc } from "./preview/markdow
 import {
   TocHeadingItem,
   PreviewRenderer,
+  formatMarkdownImageSnippet,
   getThemeStylesCss,
 } from "./preview/previewRenderer";
 import { ScrollSynchronizer } from "./preview/scrollSync";
@@ -187,6 +188,7 @@ class LiteMarkApp {
   private elChkCompareSync = document.getElementById("chk-compare-sync") as HTMLInputElement;
 
   private elFolderSidebar = document.getElementById("folder-sidebar")!;
+  private elWsResizer = document.getElementById("ws-resizer")!;
   private elWsFolderName = document.getElementById("ws-folder-name")!;
   private elWsFilter = document.getElementById("ws-filter") as HTMLInputElement;
   private elWsTree = document.getElementById("ws-tree")!;
@@ -747,10 +749,12 @@ class LiteMarkApp {
   private async flushAllDrafts(): Promise<void> {
     if (!this.settings.hotExit) return;
     const writes: Promise<unknown>[] = [];
+    const activeIds: string[] = [];
     for (const tab of this.store.tabs) {
       this.cancelDraftTimer(tab.id);
       const content = this.getTabText(tab);
       if (!tab.isDirty && !tab.filePath && content.length === 0) continue;
+      activeIds.push(tab.id);
       const entry: DraftEntry = {
         tabId: tab.id,
         filePath: tab.filePath,
@@ -764,6 +768,7 @@ class LiteMarkApp {
       writes.push(invoke("save_draft", { entry }));
     }
     await Promise.allSettled(writes);
+    await invoke("prune_drafts", { activeTabIds: activeIds }).catch(() => {});
   }
 
   private createTab(opts: {
@@ -1149,7 +1154,7 @@ class LiteMarkApp {
         base64Data: dataUrl,
         assetsDir: this.settings.imageAssetsDir,
       });
-      insertSnippetAtCursor(this.editor.view, `![image](${relOrPath})`);
+      insertSnippetAtCursor(this.editor.view, formatMarkdownImageSnippet("image", relOrPath));
     } catch (err) {
       await message(t("dialog.pasteImgFail", { err: String(err) }), {
         title: "LiteMark",
@@ -1168,7 +1173,7 @@ class LiteMarkApp {
         assetsDir: this.settings.imageAssetsDir,
       });
       const alt = extractFileName(sourcePath).replace(/\.[^.]+$/, "") || "image";
-      insertSnippetAtCursor(this.editor.view, `![${alt}](${relOrPath})`);
+      insertSnippetAtCursor(this.editor.view, formatMarkdownImageSnippet(alt, relOrPath));
     } catch (err) {
       await message(t("dialog.pasteImgFail", { err: String(err) }), {
         title: "LiteMark",
@@ -1311,10 +1316,21 @@ class LiteMarkApp {
       if (launch && (launch.files.length > 0 || launch.newTab || launch.workspaceDir)) {
         this.isRestoringSession = false;
         await this.applyCliLaunchAction(launch);
+        if (this.settings.hotExit) {
+          void invoke("prune_drafts", {
+            activeTabIds: this.store.tabs.map((tab) => tab.id),
+          }).catch(() => {});
+        }
         return;
       }
     } finally {
       this.isRestoringSession = false;
+    }
+
+    if (this.settings.hotExit) {
+      void invoke("prune_drafts", {
+        activeTabIds: this.store.tabs.map((tab) => tab.id),
+      }).catch(() => {});
     }
 
     if (this.store.tabs.length === 0) {
@@ -1353,7 +1369,12 @@ class LiteMarkApp {
 
   private applyWorkspaceSidebarVisibility(): void {
     this.elFolderSidebar.classList.toggle("hidden", !this.workspaceOpen);
+    this.elWsResizer.classList.toggle("hidden", !this.workspaceOpen);
     this.elBtnSidebarToggle.classList.toggle("active", this.workspaceOpen);
+    const savedWidth = Number(localStorage.getItem("litemark:workspaceWidth"));
+    if (Number.isFinite(savedWidth) && savedWidth >= 160 && savedWidth <= 420) {
+      this.elFolderSidebar.style.width = `${savedWidth}px`;
+    }
     localStorage.setItem("litemark:workspaceOpen", this.workspaceOpen ? "1" : "0");
   }
 
@@ -1971,6 +1992,36 @@ class LiteMarkApp {
         indentLess(this.editor.view);
         this.editor.view.focus();
         break;
+      case "edit:copy-rich-text": {
+        flushActiveTableCell(this.editor.view);
+        const sel = this.editor.view.state.selection.main;
+        const source = !sel.empty
+          ? this.editor.view.state.doc.sliceString(sel.from, sel.to)
+          : active
+            ? this.getTabText(active)
+            : "";
+        if (!source.trim()) break;
+        try {
+          const richHtml = await this.preview.renderRichTextHtml(source, active?.filePath ?? null);
+          if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+            await navigator.clipboard.write([
+              new ClipboardItem({
+                "text/html": new Blob([richHtml], { type: "text/html" }),
+                "text/plain": new Blob([source], { type: "text/plain" }),
+              }),
+            ]);
+          } else {
+            await navigator.clipboard.writeText(richHtml);
+          }
+          await message(t("export.richTextCopied"), { title: "LiteMark" });
+        } catch (err) {
+          await message(`${t("export.failTitle")}: ${String(err)}`, {
+            title: "LiteMark",
+            kind: "error",
+          });
+        }
+        break;
+      }
       case "app:quick-open":
         void this.palette.openQuickOpen();
         break;
@@ -2052,7 +2103,7 @@ class LiteMarkApp {
           ],
         });
         if (typeof imgPath === "string") {
-          insertSnippetAtCursor(this.editor.view, `![image](${imgPath})`);
+          insertSnippetAtCursor(this.editor.view, formatMarkdownImageSnippet("image", imgPath));
         }
         break;
       }
@@ -2432,6 +2483,20 @@ class LiteMarkApp {
     document.getElementById("btn-ws-open")!.addEventListener("click", () => {
       void this.executeCommand("file:open-folder");
     });
+    document.getElementById("btn-ws-refresh")!.addEventListener("click", async () => {
+      if (!this.workspaceDir) return;
+      const targets = [this.workspaceDir, ...Array.from(this.expandedDirs)];
+      this.dirCache.clear();
+      for (const dirPath of targets) {
+        try {
+          const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath });
+          this.dirCache.set(dirPath, entries);
+        } catch {
+          // Ignore missing subdir
+        }
+      }
+      this.renderWorkspaceTree();
+    });
     document.getElementById("btn-ws-new")!.addEventListener("click", () => {
       if (!this.workspaceDir) {
         void this.executeCommand("file:open-folder");
@@ -2568,8 +2633,12 @@ class LiteMarkApp {
     });
     document.getElementById("btn-palette")!.addEventListener("click", () => this.palette.open());
 
-    // Split resizers drag (single-doc split & dual-file compare split)
-    let resizingMode: "single" | "compare" | null = null;
+    // Split resizers drag (workspace sidebar, single-doc split & dual-file compare split)
+    let resizingMode: "single" | "compare" | "workspace" | null = null;
+    this.elWsResizer.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      resizingMode = "workspace";
+    });
     this.elResizer.addEventListener("mousedown", (e) => {
       e.preventDefault();
       resizingMode = "single";
@@ -2581,6 +2650,11 @@ class LiteMarkApp {
     window.addEventListener("mousemove", (e) => {
       if (!resizingMode) return;
       const rect = this.elWorkspace.getBoundingClientRect();
+      if (resizingMode === "workspace") {
+        const width = Math.max(160, Math.min(420, Math.round(e.clientX - rect.left)));
+        this.elFolderSidebar.style.width = `${width}px`;
+        return;
+      }
       const pct = Math.max(20, Math.min(80, ((e.clientX - rect.left) / rect.width) * 100));
       if (resizingMode === "single") {
         this.applySplitPercent(pct);
@@ -2592,6 +2666,11 @@ class LiteMarkApp {
     window.addEventListener("mouseup", () => {
       if (resizingMode === "single") {
         saveUserSettings(this.settings);
+      } else if (resizingMode === "workspace") {
+        const w = parseInt(this.elFolderSidebar.style.width, 10);
+        if (Number.isFinite(w)) {
+          localStorage.setItem("litemark:workspaceWidth", String(w));
+        }
       }
       resizingMode = null;
     });
