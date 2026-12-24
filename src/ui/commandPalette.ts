@@ -33,6 +33,7 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "fmt:codeblock", labelKey: "cmd.fmt:codeblock" },
   { id: "fmt:link", labelKey: "cmd.fmt:link" },
   { id: "fmt:image", labelKey: "cmd.fmt:image" },
+  { id: "fmt:emoji", labelKey: "cmd.fmt:emoji" },
   { id: "fmt:toc-marker", labelKey: "cmd.fmt:toc-marker" },
   { id: "fmt:toc-static", labelKey: "cmd.fmt:toc-static" },
   { id: "fmt:frontmatter", labelKey: "cmd.fmt:frontmatter" },

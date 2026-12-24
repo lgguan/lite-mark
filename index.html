@@ -118,6 +118,12 @@
           <button data-cmd="fmt:image" class="tb-icon-btn" title="插入图片" data-i18n-tooltip="toolbar.image">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M1.75 2.5a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25h.94a.76.76 0 0 1 .03-.03l6.077-6.078a1.75 1.75 0 0 1 2.412-.06L14.5 10.31V2.75a.25.25 0 0 0-.25-.25Zm12.5 11H4.81l5.048-5.047a.25.25 0 0 1 .344-.009l4.298 3.889v.917a.25.25 0 0 1-.25.25Zm-12.5 1.5A1.75 1.75 0 0 1 0 13.25V2.75C0 1.784.784 1 1.75 1h12.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 14.25 15ZM4.5 6.5a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0Z"/></svg>
           </button>
+          <div class="dropdown">
+            <button id="btn-emoji-menu" class="tb-icon-btn" data-dropdown="emoji-menu" title="插入表情 Emoji" data-i18n-tooltip="toolbar.emoji" aria-label="插入表情">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Zm3.82 1.636a.75.75 0 0 1 1.038.175l.007.009c.103.118.22.222.35.31.264.178.683.37 1.285.37.602 0 1.02-.192 1.285-.371.13-.088.247-.192.35-.31l.007-.008a.75.75 0 0 1 1.222.87l-.022.031c-.17.213-.374.398-.605.552-.517.348-1.22.629-2.232.629-1.012 0-1.715-.281-2.232-.63a3.175 3.175 0 0 1-.605-.551l-.022-.032a.75.75 0 0 1 .184-1.045ZM6.5 6a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm5 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"/></svg>
+            </button>
+            <div id="emoji-menu" class="dropdown-menu emoji-grid-menu hidden"></div>
+          </div>
           <button data-cmd="fmt:clear" class="tb-icon-btn" title="清除行内格式" data-i18n-tooltip="toolbar.clear">T<sub>×</sub></button>
         </div>
 

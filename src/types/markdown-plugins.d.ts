@@ -9,6 +9,10 @@ declare module "markdown-it-emoji" {
   export const light: MarkdownIt.PluginWithOptions<Record<string, unknown>>;
   export const bare: MarkdownIt.PluginWithOptions<Record<string, unknown>>;
 }
+declare module "markdown-it-emoji/lib/data/full.mjs" {
+  const emojiDefs: Record<string, string>;
+  export default emojiDefs;
+}
 declare module "markdown-it-texmath" {
   import type MarkdownIt from "markdown-it";
   const texmath: MarkdownIt.PluginWithOptions<{

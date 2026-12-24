@@ -74,7 +74,7 @@ describe("livePreview helpers", () => {
   });
 
   it("extracts inline extension marks while skipping code spans", () => {
-    const line = "==hi== and `==skip==` plus $x^2$ and H~2~O and 2^3^[^fn1]";
+    const line = "==hi== and `==skip== :rocket:` plus $x^2$ and H~2~O and 2^3^[^fn1] :smile:";
     const codeStart = line.indexOf("`");
     const codeEnd = line.indexOf("`", codeStart + 1) + 1;
     const matches = findInlineExtMatches(line, 100, [{ from: 100 + codeStart, to: 100 + codeEnd }]);
@@ -85,6 +85,7 @@ describe("livePreview helpers", () => {
       ["sub", "2"],
       ["sup", "3"],
       ["footnoteRef", "fn1"],
+      ["emoji", "😄"],
     ]);
   });
 
@@ -189,6 +190,73 @@ describe("livePreview helpers", () => {
 
     expect(host.querySelector(".cm-lp-strong")?.textContent).toBe("bold");
     mgr.view.destroy();
+    host.remove();
+  });
+
+  it("handles emoji surrogate pairs inside livePreview without breaking decorations", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc: "Hello **world**",
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          markdown({ base: markdownLanguage }),
+          createLivePreviewExtension({
+            getDocPath: () => null,
+            getTheme: () => "light",
+            onToggleTaskAtLine: vi.fn(),
+            onOpenLink: vi.fn(),
+            onOpenImageLightbox: vi.fn(),
+          }),
+        ],
+      }),
+    });
+
+    view.dispatch({
+      changes: { from: 5, insert: " 🚀👨‍👩‍👧‍👦" },
+      selection: EditorSelection.cursor(0),
+    });
+
+    expect(view.state.doc.toString()).toBe("Hello 🚀👨‍👩‍👧‍👦 **world**");
+    expect(host.querySelector(".cm-lp-strong")?.textContent).toBe("world");
+    view.destroy();
+    host.remove();
+  });
+
+  it("renders emoji shortcodes in livePreview and reveals shortcode on cursor focus", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+
+    const doc = "Header\n\nNice :smile: and :+1:";
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          markdown({ base: markdownLanguage }),
+          createLivePreviewExtension({
+            getDocPath: () => null,
+            getTheme: () => "light",
+            onToggleTaskAtLine: vi.fn(),
+            onOpenLink: vi.fn(),
+            onOpenImageLightbox: vi.fn(),
+          }),
+        ],
+      }),
+    });
+
+    const emojis = Array.from(host.querySelectorAll(".cm-lp-emoji")).map((el) => el.textContent);
+    expect(emojis).toEqual(["😄", "👍"]);
+
+    view.dispatch({ selection: EditorSelection.cursor(doc.indexOf(":smile:") + 2) });
+    const emojisAfter = Array.from(host.querySelectorAll(".cm-lp-emoji")).map((el) => el.textContent);
+    expect(emojisAfter).toEqual(["👍"]);
+
+    view.destroy();
     host.remove();
   });
 });

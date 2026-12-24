@@ -517,6 +517,26 @@ html[data-theme="dark"] .icon-btn.active {
   margin: 4px 0;
 }
 
+.dropdown-menu.emoji-grid-menu:not(.hidden) {
+  display: grid;
+  grid-template-columns: repeat(8, 30px);
+  gap: 2px;
+  padding: 6px;
+  min-width: auto;
+}
+
+.dropdown-menu.emoji-grid-menu button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  border-radius: 4px;
+  font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+}
+
 /* External change banner */
 .external-banner {
   display: flex;
@@ -1237,6 +1257,10 @@ html[data-theme="dark"] .icon-btn.active {
 .cm-lp-math-inline {
   display: inline-block;
   padding: 0 2px;
+  cursor: pointer;
+}
+.cm-lp-emoji {
+  font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
   cursor: pointer;
 }
 

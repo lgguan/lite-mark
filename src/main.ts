@@ -1664,6 +1664,14 @@ class LiteMarkApp {
         }
         break;
       }
+      case "fmt:emoji": {
+        const menu = document.getElementById("emoji-menu");
+        if (menu) {
+          this.closeAllDropdowns();
+          menu.classList.remove("hidden");
+        }
+        break;
+      }
       case "fmt:toc-marker":
         insertSnippetAtCursor(this.editor.view, "[TOC]\n\n");
         break;
@@ -2080,6 +2088,30 @@ class LiteMarkApp {
     });
 
     document.addEventListener("click", () => this.closeAllDropdowns());
+
+    // Populate built-in Emoji picker (safe alternative to Windows Win+. IME hook)
+    const emojiMenu = document.getElementById("emoji-menu");
+    if (emojiMenu) {
+      const emojis = [
+        "😀", "😄", "😂", "😊", "😉", "😍", "🤔", "🙄",
+        "😮", "😢", "😭", "😡", "👍", "👎", "👏", "🙏",
+        "🤝", "💪", "🎉", "🔥", "🚀", "✨", "💡", "⭐",
+        "❤️", "💔", "✅", "❌", "⚠️", "ℹ️", "📌", "🔗",
+        "📝", "📋", "📁", "📂", "🔍", "🔧", "⚙️", "💻",
+        "🖥️", "📱", "⏱️", "📅", "📊", "📈", "📉", "🔒",
+      ];
+      for (const em of emojis) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = em;
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          insertSnippetAtCursor(this.editor.view, em);
+          this.closeAllDropdowns();
+        });
+        emojiMenu.appendChild(btn);
+      }
+    }
 
     // View mode icon buttons
     document.querySelectorAll<HTMLButtonElement>(".seg-icon-btn[data-view]").forEach((btn) => {

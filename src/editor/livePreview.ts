@@ -9,6 +9,7 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import katex from "katex";
+import emojiDefs from "markdown-it-emoji/lib/data/full.mjs";
 import { t } from "../i18n";
 import { renderMarkdownToSafeHtml } from "../preview/markdownEngine";
 import { renderMermaidCached, resolveMarkdownImageSrc } from "../preview/previewRenderer";
@@ -32,7 +33,7 @@ export interface InlineExtMatch {
   from: number;
   to: number;
   markLen: number;
-  kind: "highlight" | "sup" | "sub" | "math" | "footnoteRef";
+  kind: "highlight" | "sup" | "sub" | "math" | "footnoteRef" | "emoji";
   inner: string;
 }
 
@@ -234,7 +235,50 @@ export function findInlineExtMatches(
   tryMatch(/\^([^^\s\n]+)\^/g, 1, "sup");
   tryMatch(/(?<!~)~([^~\s\n]+)~(?!~)/g, 1, "sub");
 
+  const emojiRegex = /:([a-zA-Z0-9_+-]+):/g;
+  let emMatch: RegExpExecArray | null;
+  while ((emMatch = emojiRegex.exec(lineText)) !== null) {
+    const key = emMatch[1];
+    if (!Object.prototype.hasOwnProperty.call(emojiDefs, key)) continue;
+    const from = lineFrom + emMatch.index;
+    const to = from + emMatch[0].length;
+    if (used.some((u) => strictRangesOverlap(u.from, u.to, from, to))) continue;
+    used.push({ from, to });
+    matches.push({ from, to, markLen: 1, kind: "emoji", inner: emojiDefs[key] });
+  }
+
   return matches.sort((a, b) => a.from - b.from);
+}
+
+class EmojiWidget extends WidgetType {
+  constructor(
+    private glyph: string,
+    private shortcode: string
+  ) {
+    super();
+  }
+
+  eq(other: EmojiWidget): boolean {
+    return other.glyph === this.glyph && other.shortcode === this.shortcode;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "cm-lp-emoji";
+    span.textContent = this.glyph;
+    span.title = this.shortcode;
+    span.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const pos = Math.min(view.posAtDOM(span), view.state.doc.length);
+      view.dispatch({ selection: EditorSelection.cursor(pos) });
+      view.focus();
+    });
+    return span;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
 }
 
 class BulletWidget extends WidgetType {
@@ -759,12 +803,16 @@ function buildViewportInlineDecorations(
           const m = !raw.includes("\n") ? raw.match(/^\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/) : null;
           if (m) {
             decos.push(Decoration.mark({ class: "cm-lp-link" }).range(node.from, node.to));
+            addProtectedSpan(codeSpans, node.from + 1 + m[1].length, node.to);
             if (!selectionOverlapsRange(sel, node.from, node.to)) {
               const labelLen = m[1].length;
               addReplace(node.from, node.from + 1, Decoration.replace({}));
               addReplace(node.from + 1 + labelLen, node.to, Decoration.replace({}));
             }
           }
+          return false;
+        } else if (node.name === "URL") {
+          addProtectedSpan(codeSpans, node.from, node.to);
           return false;
         } else if (node.name === "Image") {
           if (!selectionOverlapsRange(sel, node.from, node.to)) {
@@ -832,6 +880,19 @@ function buildViewportInlineDecorations(
           continue;
         }
 
+        if (em.kind === "emoji") {
+          if (!selectionOverlapsRange(sel, em.from, em.to)) {
+            addReplace(
+              em.from,
+              em.to,
+              Decoration.replace({
+                widget: new EmojiWidget(em.inner, doc.sliceString(em.from, em.to)),
+              })
+            );
+          }
+          continue;
+        }
+
         const cls =
           em.kind === "highlight"
             ? "cm-lp-highlight"
@@ -859,6 +920,9 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
       return buildBlockDecorations(state, deps);
     },
     update(prev, tr) {
+      if (tr.isUserEvent("input.type.compose")) {
+        return prev.map(tr.changes);
+      }
       if (
         tr.docChanged ||
         tr.selection ||
@@ -874,11 +938,20 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
   const inlinePlugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      private wasComposing = false;
       constructor(view: EditorView) {
         this.decorations = buildViewportInlineDecorations(view, view.state.field(blockField), deps);
       }
       update(update: ViewUpdate) {
+        if (update.view.composing) {
+          this.wasComposing = true;
+          if (update.docChanged) {
+            this.decorations = this.decorations.map(update.changes);
+          }
+          return;
+        }
         if (
+          this.wasComposing ||
           update.docChanged ||
           update.selectionSet ||
           update.viewportChanged ||
@@ -886,6 +959,7 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
             tr.effects.some((e) => e.is(refreshLivePreviewEffect))
           )
         ) {
+          this.wasComposing = false;
           this.decorations = buildViewportInlineDecorations(
             update.view,
             update.state.field(blockField),

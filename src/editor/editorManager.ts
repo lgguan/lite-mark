@@ -188,8 +188,8 @@ export class EditorManager {
 
   private buildFontTheme(fontSize: number, livePreview = false): Extension {
     const bodyFont = livePreview
-      ? '"Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif'
-      : '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace';
+      ? '"Segoe UI", "Microsoft YaHei UI", "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", -apple-system, BlinkMacSystemFont, sans-serif'
+      : '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", "Segoe UI Emoji", monospace';
     return EditorView.theme({
       "&": { fontSize: `${fontSize}px`, fontFamily: bodyFont },
       ".cm-scroller": { fontFamily: bodyFont, lineHeight: livePreview ? "1.7" : "1.65" },
@@ -261,6 +261,18 @@ export class EditorManager {
             this.emitFloatingToolbarIfNeeded(view);
           } else if (event.key === "Escape") {
             this.callbacks.onFloatingToolbarRequest(null);
+          }
+          return false;
+        },
+        compositionend: (_event, view) => {
+          const ext = this.livePreviewCompartment.get(view.state);
+          const hasLive = Array.isArray(ext) ? ext.length > 0 : Boolean(ext);
+          if (hasLive) {
+            window.setTimeout(() => {
+              if (!view.composing) {
+                view.dispatch({ effects: refreshLivePreviewEffect.of(undefined) });
+              }
+            }, 0);
           }
           return false;
         },
