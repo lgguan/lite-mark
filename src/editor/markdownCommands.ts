@@ -281,6 +281,79 @@ export function clearInlineFormatting(view: EditorView): boolean {
   return true;
 }
 
+export type InputFormatAction =
+  | { type: "wrap"; marker: string }
+  | { type: "tag"; tag: string }
+  | { type: "link" }
+  | { type: "clear" }
+  | { type: "snippet"; text: string };
+
+/**
+ * Apply inline Markdown formatting inside a standalone text input/textarea (e.g. WYSIWYG table cell).
+ */
+export function applyFormatToInputElement(
+  el: HTMLInputElement | HTMLTextAreaElement,
+  action: InputFormatAction
+): boolean {
+  const value = el.value;
+  const from = el.selectionStart ?? value.length;
+  const to = el.selectionEnd ?? from;
+  let nextValue = value;
+  let nextStart = from;
+  let nextEnd = to;
+
+  if (action.type === "wrap") {
+    const res = computeToggleInlineWrap(value, from, to, action.marker);
+    nextValue = `${value.slice(0, res.from)}${res.insert}${value.slice(res.to)}`;
+    nextStart = res.anchor;
+    nextEnd = res.head;
+  } else if (action.type === "tag") {
+    const open = `<${action.tag}>`;
+    const close = `</${action.tag}>`;
+    const sel = value.slice(from, to);
+    if (sel.startsWith(open) && sel.endsWith(close)) {
+      const inner = sel.slice(open.length, sel.length - close.length);
+      nextValue = `${value.slice(0, from)}${inner}${value.slice(to)}`;
+      nextStart = from;
+      nextEnd = from + inner.length;
+    } else if (
+      from >= open.length &&
+      value.slice(from - open.length, from) === open &&
+      value.slice(to, to + close.length) === close
+    ) {
+      nextValue = `${value.slice(0, from - open.length)}${sel}${value.slice(to + close.length)}`;
+      nextStart = from - open.length;
+      nextEnd = nextStart + sel.length;
+    } else {
+      const wrapped = `${open}${sel}${close}`;
+      nextValue = `${value.slice(0, from)}${wrapped}${value.slice(to)}`;
+      nextStart = from + open.length;
+      nextEnd = nextStart + sel.length;
+    }
+  } else if (action.type === "link") {
+    const label = value.slice(from, to) || t("snippet.linkText");
+    const snippet = `[${label}](https://)`;
+    nextValue = `${value.slice(0, from)}${snippet}${value.slice(to)}`;
+    nextStart = from + label.length + 3;
+    nextEnd = nextStart + "https://".length;
+  } else if (action.type === "clear") {
+    if (from === to) return false;
+    const cleaned = stripInlineFormattingText(value.slice(from, to));
+    nextValue = `${value.slice(0, from)}${cleaned}${value.slice(to)}`;
+    nextStart = from;
+    nextEnd = from + cleaned.length;
+  } else {
+    nextValue = `${value.slice(0, from)}${action.text}${value.slice(to)}`;
+    nextStart = nextEnd = from + action.text.length;
+  }
+
+  el.value = nextValue;
+  el.setSelectionRange(nextStart, nextEnd);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.focus();
+  return true;
+}
+
 export function insertDetailsTemplate(view: EditorView): boolean {
   const snippet = `<details>\n<summary>${t("snippet.detailsSummary")}</summary>\n\n${t("snippet.detailsBody")}\n\n</details>\n`;
   return insertSnippetAtCursor(view, snippet, "<details>\n<summary>".length);

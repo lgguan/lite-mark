@@ -2,6 +2,7 @@ import { EditorView } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 import { message, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
+import { flushActiveTableCell, focusTableCell, getActiveTableCellInput } from "../editor/livePreview";
 import { TableAlign, parseTableAtLine, runTableMutation } from "../editor/tableCommands";
 import { getLocale, t } from "../i18n";
 import { collectExportStylesCss } from "../preview/previewRenderer";
@@ -45,6 +46,8 @@ export class ExportModalsController {
 
   public async openTableAlignment(): Promise<void> {
     const view = this.deps.getEditorView();
+    const hadTableCell = getActiveTableCellInput(view) !== null;
+    flushActiveTableCell(view);
     const state = view.state;
     const pos = state.selection.main.from;
     const line = state.doc.lineAt(pos);
@@ -101,8 +104,11 @@ export class ExportModalsController {
     this.elBody.querySelectorAll<HTMLButtonElement>("[data-row-align]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const align = btn.dataset.rowAlign as TableAlign | "clear";
-        runTableMutation(view, { type: "align-row", align });
+        const res = runTableMutation(view, { type: "align-row", align });
         this.elModal.classList.add("hidden");
+        if (hadTableCell && res) {
+          focusTableCell(view, res.startLine, res.targetRowIndex, res.targetColIndex);
+        }
       });
     });
 
@@ -114,8 +120,11 @@ export class ExportModalsController {
         .forEach((sel) => {
           nextAligns.push(sel.value as TableAlign);
         });
-      runTableMutation(view, { type: "set-alignments", alignments: nextAligns });
+      const res = runTableMutation(view, { type: "set-alignments", alignments: nextAligns });
       this.elModal.classList.add("hidden");
+      if (hadTableCell && res) {
+        focusTableCell(view, res.startLine, res.targetRowIndex, res.targetColIndex);
+      }
     };
   }
 

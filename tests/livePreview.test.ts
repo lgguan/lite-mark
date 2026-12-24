@@ -3,10 +3,14 @@ import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { describe, expect, it, vi } from "vitest";
 import { EditorManager } from "../src/editor/editorManager";
+import { applyFormatToInputElement } from "../src/editor/markdownCommands";
 import {
   createLivePreviewExtension,
   findInlineExtMatches,
   findMultiLineBlocks,
+  flushActiveTableCell,
+  focusTableCell,
+  getActiveTableCellInput,
   rangesOverlap,
   selectionOverlapsLines,
   selectionOverlapsRange,
@@ -255,6 +259,103 @@ describe("livePreview helpers", () => {
     view.dispatch({ selection: EditorSelection.cursor(doc.indexOf(":smile:") + 2) });
     const emojisAfter = Array.from(host.querySelectorAll(".cm-lp-emoji")).map((el) => el.textContent);
     expect(emojisAfter).toEqual(["👍"]);
+
+    view.destroy();
+    host.remove();
+  });
+
+  it("keeps tables rendered in wysiwyg, edits cells in place, supports Tab/formatting, and toggles raw source", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+
+    const doc = [
+      "Top line",
+      "",
+      "| Col1 | Col2 |",
+      "| --- | --- |",
+      "| a1 | b1 |",
+    ].join("\n");
+
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          markdown({ base: markdownLanguage }),
+          createLivePreviewExtension({
+            getDocPath: () => null,
+            getTheme: () => "light",
+            onToggleTaskAtLine: vi.fn(),
+            onOpenLink: vi.fn(),
+            onOpenImageLightbox: vi.fn(),
+          }),
+        ],
+      }),
+    });
+
+    // Rendered interactively in wysiwyg
+    const editorBox = host.querySelector(".cm-lp-table-editor");
+    expect(editorBox).not.toBeNull();
+
+    // Activate data cell (row 1, col 0) -> remains rendered table, textarea receives focus
+    focusTableCell(view, 2, 1, 0);
+    const cellInput = getActiveTableCellInput(view);
+    expect(cellInput).not.toBeNull();
+    expect(cellInput!.value).toBe("a1");
+
+    // Apply inline bold via shared input formatter
+    cellInput!.setSelectionRange(0, 2);
+    applyFormatToInputElement(cellInput!, { type: "wrap", marker: "**" });
+    flushActiveTableCell(view);
+    expect(view.state.doc.toString()).toContain("**a1**");
+    expect(host.querySelector(".cm-lp-table-editor")).not.toBeNull();
+
+    // Inline alignment buttons align current column and update cell text-align & active state
+    focusTableCell(view, 2, 1, 1);
+    const alignLeftBtn = host.querySelector<HTMLButtonElement>('[data-lp-table-align="left"]');
+    const alignCenterBtn = host.querySelector<HTMLButtonElement>('[data-lp-table-align="center"]');
+    const alignRightBtn = host.querySelector<HTMLButtonElement>('[data-lp-table-align="right"]');
+    expect(alignLeftBtn).not.toBeNull();
+    expect(alignCenterBtn).not.toBeNull();
+    expect(alignRightBtn).not.toBeNull();
+
+    alignCenterBtn!.click();
+    expect(view.state.doc.toString()).toContain("| :--: |");
+    expect(alignCenterBtn!.classList.contains("is-active")).toBe(true);
+    expect(host.querySelector<HTMLElement>('td[data-row="1"][data-col="1"]')?.style.textAlign).toBe(
+      "center"
+    );
+
+    alignRightBtn!.click();
+    expect(view.state.doc.toString()).toContain("| ---: |");
+    expect(alignRightBtn!.classList.contains("is-active")).toBe(true);
+    expect(alignCenterBtn!.classList.contains("is-active")).toBe(false);
+    expect(host.querySelector<HTMLElement>('td[data-row="1"][data-col="1"]')?.style.textAlign).toBe(
+      "right"
+    );
+
+    alignLeftBtn!.click();
+    expect(view.state.doc.toString()).toContain("| ---- |");
+    expect(alignLeftBtn!.classList.contains("is-active")).toBe(true);
+    expect(alignRightBtn!.classList.contains("is-active")).toBe(false);
+
+    // Tab at last cell (row 1, col 1) appends a new row automatically
+    focusTableCell(view, 2, 1, 1);
+    const lastInput = getActiveTableCellInput(view)!;
+    lastInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(view.state.doc.toString().split("\n").length).toBe(6);
+
+    // Click raw source toggle </> -> unfolds markdown pipes; moving cursor outside restores widget
+    const rawBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".cm-lp-table-act-btn")).find(
+      (b) => b.textContent === "</>"
+    );
+    expect(rawBtn).not.toBeUndefined();
+    rawBtn!.click();
+    expect(host.querySelector(".cm-lp-table-editor")).toBeNull();
+
+    view.dispatch({ selection: EditorSelection.cursor(0) });
+    expect(host.querySelector(".cm-lp-table-editor")).not.toBeNull();
 
     view.destroy();
     host.remove();

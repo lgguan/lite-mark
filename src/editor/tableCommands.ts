@@ -239,14 +239,105 @@ export type TableMutation =
   | { type: "align-row"; align: TableAlign | "clear" }
   | { type: "align-cell"; align: TableAlign | "clear" };
 
-function setCellInlineAlignment(cell: string, align: TableAlign | "clear"): string {
-  const stripped = cell
-    .replace(/^<div\s+align="(?:left|center|right)">([\s\S]*)<\/div>$/i, "$1")
+export function escapeTableCellValue(raw: string): string {
+  return raw
+    .replace(/\r?\n/g, "<br>")
+    .replace(/(^|[^\\])\|/g, "$1\\|")
     .trim();
+}
+
+export function unescapeTableCellValue(cell: string): string {
+  return cell.replace(/<br\s*\/?>/gi, "\n").replace(/\\\|/g, "|");
+}
+
+export function splitCellAlignmentWrapper(cell: string): {
+  align: TableAlign | null;
+  inner: string;
+} {
+  const m = cell.match(/^<div\s+align="(left|center|right)">([\s\S]*)<\/div>$/i);
+  if (!m) {
+    return { align: null, inner: cell };
+  }
+  return { align: m[1].toLowerCase() as TableAlign, inner: m[2] };
+}
+
+function setCellInlineAlignment(cell: string, align: TableAlign | "clear"): string {
+  const stripped = splitCellAlignmentWrapper(cell).inner.trim();
   if (align === "clear" || stripped === "") {
     return stripped;
   }
   return `<div align="${align}">${stripped}</div>`;
+}
+
+export function findTableCellDocOffset(
+  docText: string,
+  startLineZeroBased: number,
+  rowIndex: number,
+  colIndex: number
+): number {
+  const lines = docText.split("\n");
+  const targetLineZero =
+    rowIndex <= 0 ? startLineZeroBased : startLineZeroBased + 1 + rowIndex;
+  const clampedLine = Math.max(0, Math.min(targetLineZero, lines.length - 1));
+
+  let lineStartOffset = 0;
+  for (let i = 0; i < clampedLine; i++) {
+    lineStartOffset += lines[i].length + 1;
+  }
+
+  const lineText = lines[clampedLine] ?? "";
+  let pipeCount = 0;
+  const targetPipe = Math.max(0, colIndex) + 1;
+  for (let i = 0; i < lineText.length; i++) {
+    if (lineText[i] === "|" && (i === 0 || lineText[i - 1] !== "\\")) {
+      pipeCount++;
+      if (pipeCount === targetPipe) {
+        const afterPipe = i + 1 < lineText.length && lineText[i + 1] === " " ? i + 2 : i + 1;
+        return lineStartOffset + Math.min(afterPipe, lineText.length);
+      }
+    }
+  }
+  return lineStartOffset + Math.min(2, lineText.length);
+}
+
+export function updateTableCellText(
+  docText: string,
+  startLineZeroBased: number,
+  rowIndex: number,
+  colIndex: number,
+  rawCellInput: string
+): {
+  nextText: string;
+  tableText: string;
+  startLine: number;
+  endLine: number;
+} | null {
+  const lines = docText.split("\n");
+  const table = parseTableAtLine(lines, startLineZeroBased, 0);
+  if (!table) return null;
+  if (rowIndex < 0 || rowIndex >= table.rows.length) return null;
+  if (colIndex < 0 || colIndex >= table.alignments.length) return null;
+
+  const rows = table.rows.map((r) => [...r]);
+  const prevAlign = splitCellAlignmentWrapper(rows[rowIndex][colIndex]).align;
+  const escaped = escapeTableCellValue(rawCellInput);
+  rows[rowIndex][colIndex] =
+    prevAlign && escaped !== "" ? `<div align="${prevAlign}">${escaped}</div>` : escaped;
+
+  const formatted = formatTableLines(rows, table.alignments);
+  const tableText = formatted.join("\n");
+  const newLines = [
+    ...lines.slice(0, table.startLine),
+    ...formatted,
+    ...lines.slice(table.endLine + 1),
+  ];
+
+  return {
+    nextText: newLines.join("\n"),
+    tableText,
+    startLine: table.startLine,
+    endLine: table.endLine,
+  };
 }
 
 export function applyTableMutationToText(
@@ -260,6 +351,8 @@ export function applyTableMutationToText(
   startLine: number;
   endLine: number;
   targetLineZeroBased: number;
+  targetRowIndex: number;
+  targetColIndex: number;
 } | null {
   const lines = docText.split("\n");
   const table = parseTableAtLine(lines, cursorLineZeroBased, colChar);
@@ -271,6 +364,7 @@ export function applyTableMutationToText(
 
   const colCount = alignments.length;
   let targetRow = Math.max(0, currentRowIndex);
+  let targetCol = Math.max(0, currentColIndex);
 
   switch (mutation.type) {
     case "format":
@@ -303,6 +397,7 @@ export function applyTableMutationToText(
       rows.forEach((r, idx) => {
         r.splice(insertCol, 0, idx === 0 ? t("table.colPrefix", { idx: insertCol + 1 }) : "");
       });
+      targetCol = insertCol;
       break;
     }
     case "delete-col": {
@@ -311,6 +406,7 @@ export function applyTableMutationToText(
       rows.forEach((r) => {
         r.splice(currentColIndex, 1);
       });
+      targetCol = Math.min(currentColIndex, alignments.length - 1);
       break;
     }
     case "align": {
@@ -362,6 +458,8 @@ export function applyTableMutationToText(
     startLine: table.startLine,
     endLine: table.endLine,
     targetLineZeroBased: Math.min(targetLineZeroBased, newLines.length - 1),
+    targetRowIndex: targetRow,
+    targetColIndex: Math.min(targetCol, alignments.length - 1),
   };
 }
 
@@ -380,7 +478,10 @@ export function insertTableCommand(view: EditorView, rows = 3, cols = 3): boolea
   return true;
 }
 
-export function runTableMutation(view: EditorView, mutation: TableMutation): boolean {
+export function runTableMutation(
+  view: EditorView,
+  mutation: TableMutation
+): { startLine: number; targetRowIndex: number; targetColIndex: number } | null {
   const { state } = view;
   const pos = state.selection.main.from;
   const line = state.doc.lineAt(pos);
@@ -391,7 +492,7 @@ export function runTableMutation(view: EditorView, mutation: TableMutation): boo
     mutation
   );
   if (!res) {
-    return false;
+    return null;
   }
   const startFrom = state.doc.line(res.startLine + 1).from;
   const endTo = state.doc.line(res.endLine + 1).to;
@@ -399,12 +500,19 @@ export function runTableMutation(view: EditorView, mutation: TableMutation): boo
     changes: { from: startFrom, to: endTo, insert: res.tableText },
     userEvent: "input",
   });
-  const targetLine = view.state.doc.line(
-    Math.max(1, Math.min(res.targetLineZeroBased + 1, view.state.doc.lines))
+  const targetOffset = findTableCellDocOffset(
+    view.state.doc.toString(),
+    res.startLine,
+    res.targetRowIndex,
+    res.targetColIndex
   );
   view.dispatch({
-    selection: EditorSelection.cursor(targetLine.from + 2 <= targetLine.to ? targetLine.from + 2 : targetLine.to),
+    selection: EditorSelection.cursor(targetOffset),
   });
   view.focus();
-  return true;
+  return {
+    startLine: res.startLine,
+    targetRowIndex: res.targetRowIndex,
+    targetColIndex: res.targetColIndex,
+  };
 }

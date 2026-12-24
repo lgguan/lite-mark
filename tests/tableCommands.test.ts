@@ -3,6 +3,10 @@ import {
   applyTableMutationToText,
   buildEmptyTable,
   displayWidth,
+  escapeTableCellValue,
+  findTableCellDocOffset,
+  unescapeTableCellValue,
+  updateTableCellText,
 } from "../src/editor/tableCommands";
 
 describe("tableCommands", () => {
@@ -102,5 +106,25 @@ describe("tableCommands", () => {
     expect(res!.endLine).toBe(3);
     expect(res!.nextText.startsWith("prose a | b\n")).toBe(true);
     expect(res!.tableText).toContain(":--:");
+  });
+
+  it("updates single cell text with escaping and resolves column offsets", () => {
+    const raw = [
+      "Intro",
+      "",
+      "| A | B |",
+      "| --- | :---: |",
+      '| <div align="right">old</div> | y |',
+    ].join("\n");
+
+    expect(escapeTableCellValue("a | b\nc")).toBe("a \\| b<br>c");
+    expect(unescapeTableCellValue("a \\| b<br>c")).toBe("a | b\nc");
+
+    const updated = updateTableCellText(raw, 2, 1, 0, "new | 1");
+    expect(updated).not.toBeNull();
+    expect(updated!.nextText).toContain('<div align="right">new \\| 1</div>');
+
+    const offsetCol1 = findTableCellDocOffset(raw, 2, 1, 1);
+    expect(raw.slice(offsetCol1, offsetCol1 + 1)).toBe("y");
   });
 });

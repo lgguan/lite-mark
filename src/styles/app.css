@@ -1292,11 +1292,88 @@ html[data-theme="dark"] .icon-btn.active {
 .cm-lp-table-block {
   overflow-x: auto;
 }
-.cm-lp-table-block table {
+.cm-lp-table-block table,
+.cm-lp-table-scroll table {
   display: table !important;
   width: 100% !important;
   border-collapse: collapse;
   margin: 0 !important;
+}
+.cm-lp-table-editor {
+  position: relative;
+  cursor: default;
+}
+.cm-lp-table-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-bottom: 4px;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+.cm-lp-table-editor:hover .cm-lp-table-toolbar,
+.cm-lp-table-editor:focus-within .cm-lp-table-toolbar {
+  opacity: 1;
+}
+.cm-lp-table-act-btn {
+  padding: 1px 7px;
+  font-size: 11px;
+  line-height: 1.5;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.cm-lp-table-act-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.cm-lp-table-act-btn.is-active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--bg-surface);
+  font-weight: 600;
+}
+.cm-lp-table-sep {
+  width: 1px;
+  height: 14px;
+  align-self: center;
+  margin: 0 2px;
+  background: var(--border);
+}
+.cm-lp-table-scroll {
+  overflow-x: auto;
+}
+.cm-lp-table-scroll th,
+.cm-lp-table-scroll td {
+  min-width: 64px;
+  cursor: text;
+  vertical-align: middle;
+}
+.cm-lp-table-scroll th.cm-lp-table-cell-active,
+.cm-lp-table-scroll td.cm-lp-table-cell-active {
+  padding: 3px 6px !important;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--bg-surface);
+}
+.cm-lp-table-input {
+  display: block;
+  width: 100%;
+  min-width: 48px;
+  margin: 0;
+  padding: 2px 4px;
+  border: none;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: inherit;
+  line-height: 1.5;
+  box-sizing: border-box;
 }
 .cm-lp-code-block .lm-code-wrapper {
   margin: 0 !important;

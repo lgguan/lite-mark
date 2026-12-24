@@ -11,8 +11,15 @@ import { confirm, message, open as openDialog, save as saveDialog } from "@tauri
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { EditorAppearance, EditorManager, FloatingSelectionInfo } from "./editor/editorManager";
+import {
+  flushActiveTableCell,
+  focusTableCell,
+  getActiveTableCellInput,
+} from "./editor/livePreview";
 import { applyI18nToDom, getLocale, resolveLocale, setLocale, t } from "./i18n";
 import {
+  InputFormatAction,
+  applyFormatToInputElement,
   clearInlineFormatting,
   insertAlertBlock,
   insertCodeBlockCommand,
@@ -28,7 +35,7 @@ import {
   toggleInlineWrap,
   toggleLinePrefixMode,
 } from "./editor/markdownCommands";
-import { insertTableCommand, runTableMutation } from "./editor/tableCommands";
+import { TableMutation, insertTableCommand, runTableMutation } from "./editor/tableCommands";
 import { extractTocHeadings, generateStaticMarkdownToc } from "./preview/markdownEngine";
 import {
   TocHeadingItem,
@@ -695,6 +702,7 @@ class LiteMarkApp {
   }
 
   private activateTab(tabId: string): void {
+    flushActiveTableCell(this.editor.view);
     if (this.mountedTabId && this.mountedTabId !== tabId) {
       const prevMounted = this.store.tabs.find((t) => t.id === this.mountedTabId);
       if (prevMounted) {
@@ -832,6 +840,9 @@ class LiteMarkApp {
   }
 
   private async saveTab(tab: TabDoc, saveAs = false): Promise<boolean> {
+    if (tab.id === this.mountedTabId) {
+      flushActiveTableCell(this.editor.view);
+    }
     let targetPath = tab.filePath;
     if (!targetPath || saveAs) {
       const picked = await saveDialog({
@@ -1547,6 +1558,27 @@ class LiteMarkApp {
     }
   }
 
+  private runFormatOrTableCell(
+    cellAction: InputFormatAction,
+    editorAction: () => void
+  ): void {
+    const activeInput = getActiveTableCellInput(this.editor.view);
+    if (activeInput) {
+      applyFormatToInputElement(activeInput, cellAction);
+      return;
+    }
+    editorAction();
+  }
+
+  private runTableCommandWithCellFocus(mutation: TableMutation): void {
+    const hadCell = getActiveTableCellInput(this.editor.view) !== null;
+    flushActiveTableCell(this.editor.view);
+    const res = runTableMutation(this.editor.view, mutation);
+    if (hadCell && res) {
+      focusTableCell(this.editor.view, res.startLine, res.targetRowIndex, res.targetColIndex);
+    }
+  }
+
   private async executeCommand(cmd: string): Promise<void> {
     this.closeAllDropdowns();
     const active = this.store.getActiveTab();
@@ -1611,47 +1643,68 @@ class LiteMarkApp {
         break;
 
       case "export:html":
+        flushActiveTableCell(this.editor.view);
         this.exportModals.openExportHtml();
         break;
       case "export:pdf":
+        flushActiveTableCell(this.editor.view);
         this.exportModals.openExportPdf();
         break;
       case "export:png":
+        flushActiveTableCell(this.editor.view);
         this.exportModals.openExportPng();
         break;
 
       case "fmt:bold":
-        toggleInlineWrap(this.editor.view, "**");
+        this.runFormatOrTableCell({ type: "wrap", marker: "**" }, () =>
+          toggleInlineWrap(this.editor.view, "**")
+        );
         break;
       case "fmt:italic":
-        toggleInlineWrap(this.editor.view, "*");
+        this.runFormatOrTableCell({ type: "wrap", marker: "*" }, () =>
+          toggleInlineWrap(this.editor.view, "*")
+        );
         break;
       case "fmt:underline":
-        toggleHtmlTagWrap(this.editor.view, "u");
+        this.runFormatOrTableCell({ type: "tag", tag: "u" }, () =>
+          toggleHtmlTagWrap(this.editor.view, "u")
+        );
         break;
       case "fmt:highlight":
-        toggleInlineWrap(this.editor.view, "==");
+        this.runFormatOrTableCell({ type: "wrap", marker: "==" }, () =>
+          toggleInlineWrap(this.editor.view, "==")
+        );
         break;
       case "fmt:strike":
-        toggleInlineWrap(this.editor.view, "~~");
+        this.runFormatOrTableCell({ type: "wrap", marker: "~~" }, () =>
+          toggleInlineWrap(this.editor.view, "~~")
+        );
         break;
       case "fmt:sup":
-        toggleInlineWrap(this.editor.view, "^");
+        this.runFormatOrTableCell({ type: "wrap", marker: "^" }, () =>
+          toggleInlineWrap(this.editor.view, "^")
+        );
         break;
       case "fmt:sub":
-        toggleInlineWrap(this.editor.view, "~");
+        this.runFormatOrTableCell({ type: "wrap", marker: "~" }, () =>
+          toggleInlineWrap(this.editor.view, "~")
+        );
         break;
       case "fmt:code":
-        toggleInlineWrap(this.editor.view, "`");
+        this.runFormatOrTableCell({ type: "wrap", marker: "`" }, () =>
+          toggleInlineWrap(this.editor.view, "`")
+        );
         break;
       case "fmt:clear":
-        clearInlineFormatting(this.editor.view);
+        this.runFormatOrTableCell({ type: "clear" }, () =>
+          clearInlineFormatting(this.editor.view)
+        );
         break;
       case "fmt:codeblock":
         insertCodeBlockCommand(this.editor.view);
         break;
       case "fmt:link":
-        insertLinkCommand(this.editor.view);
+        this.runFormatOrTableCell({ type: "link" }, () => insertLinkCommand(this.editor.view));
         break;
       case "fmt:image": {
         const imgPath = await openDialog({
@@ -1750,65 +1803,72 @@ class LiteMarkApp {
         insertHorizontalRule(this.editor.view);
         break;
 
-      case "table:insert":
+      case "table:insert": {
         insertTableCommand(this.editor.view, 3, 3);
+        const active = this.store.getActiveTab();
+        if (!this.compareActive && active?.viewMode === "wysiwyg") {
+          const lineZero =
+            this.editor.view.state.doc.lineAt(this.editor.view.state.selection.main.from).number - 1;
+          window.requestAnimationFrame(() => focusTableCell(this.editor.view, lineZero, 0, 0));
+        }
         break;
+      }
       case "table:format":
-        runTableMutation(this.editor.view, { type: "format" });
+        this.runTableCommandWithCellFocus({ type: "format" });
         break;
       case "table:align-matrix":
         await this.exportModals.openTableAlignment();
         break;
       case "table:row-above":
-        runTableMutation(this.editor.view, { type: "add-row", above: true });
+        this.runTableCommandWithCellFocus({ type: "add-row", above: true });
         break;
       case "table:row-below":
-        runTableMutation(this.editor.view, { type: "add-row", above: false });
+        this.runTableCommandWithCellFocus({ type: "add-row", above: false });
         break;
       case "table:row-delete":
-        runTableMutation(this.editor.view, { type: "delete-row" });
+        this.runTableCommandWithCellFocus({ type: "delete-row" });
         break;
       case "table:row-align-left":
-        runTableMutation(this.editor.view, { type: "align-row", align: "left" });
+        this.runTableCommandWithCellFocus({ type: "align-row", align: "left" });
         break;
       case "table:row-align-center":
-        runTableMutation(this.editor.view, { type: "align-row", align: "center" });
+        this.runTableCommandWithCellFocus({ type: "align-row", align: "center" });
         break;
       case "table:row-align-right":
-        runTableMutation(this.editor.view, { type: "align-row", align: "right" });
+        this.runTableCommandWithCellFocus({ type: "align-row", align: "right" });
         break;
       case "table:row-align-clear":
-        runTableMutation(this.editor.view, { type: "align-row", align: "clear" });
+        this.runTableCommandWithCellFocus({ type: "align-row", align: "clear" });
         break;
       case "table:col-left":
-        runTableMutation(this.editor.view, { type: "add-col", left: true });
+        this.runTableCommandWithCellFocus({ type: "add-col", left: true });
         break;
       case "table:col-right":
-        runTableMutation(this.editor.view, { type: "add-col", left: false });
+        this.runTableCommandWithCellFocus({ type: "add-col", left: false });
         break;
       case "table:col-delete":
-        runTableMutation(this.editor.view, { type: "delete-col" });
+        this.runTableCommandWithCellFocus({ type: "delete-col" });
         break;
       case "table:align-left":
-        runTableMutation(this.editor.view, { type: "align", align: "left" });
+        this.runTableCommandWithCellFocus({ type: "align", align: "left" });
         break;
       case "table:align-center":
-        runTableMutation(this.editor.view, { type: "align", align: "center" });
+        this.runTableCommandWithCellFocus({ type: "align", align: "center" });
         break;
       case "table:align-right":
-        runTableMutation(this.editor.view, { type: "align", align: "right" });
+        this.runTableCommandWithCellFocus({ type: "align", align: "right" });
         break;
       case "table:cell-align-left":
-        runTableMutation(this.editor.view, { type: "align-cell", align: "left" });
+        this.runTableCommandWithCellFocus({ type: "align-cell", align: "left" });
         break;
       case "table:cell-align-center":
-        runTableMutation(this.editor.view, { type: "align-cell", align: "center" });
+        this.runTableCommandWithCellFocus({ type: "align-cell", align: "center" });
         break;
       case "table:cell-align-right":
-        runTableMutation(this.editor.view, { type: "align-cell", align: "right" });
+        this.runTableCommandWithCellFocus({ type: "align-cell", align: "right" });
         break;
       case "table:cell-align-clear":
-        runTableMutation(this.editor.view, { type: "align-cell", align: "clear" });
+        this.runTableCommandWithCellFocus({ type: "align-cell", align: "clear" });
         break;
 
       case "view:wysiwyg":
@@ -1972,6 +2032,13 @@ class LiteMarkApp {
       this.elRecentOverlay.classList.add("hidden");
     });
 
+    // Keep active table cell focus & selection intact when clicking toolbar buttons
+    document.getElementById("toolbar")?.addEventListener("mousedown", (e) => {
+      if (getActiveTableCellInput(this.editor.view)) {
+        e.preventDefault();
+      }
+    });
+
     // Toolbar command buttons
     document.querySelectorAll<HTMLButtonElement>("[data-cmd]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
@@ -2106,7 +2173,9 @@ class LiteMarkApp {
         btn.textContent = em;
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
-          insertSnippetAtCursor(this.editor.view, em);
+          this.runFormatOrTableCell({ type: "snippet", text: em }, () =>
+            insertSnippetAtCursor(this.editor.view, em)
+          );
           this.closeAllDropdowns();
         });
         emojiMenu.appendChild(btn);
@@ -2399,6 +2468,7 @@ class LiteMarkApp {
       event.preventDefault();
       this.isClosing = true;
       try {
+        flushActiveTableCell(this.editor.view);
         if (!this.settings.hotExit) {
           for (const tab of [...this.store.tabs]) {
             if (!tab.isDirty) continue;
