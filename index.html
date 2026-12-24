@@ -208,10 +208,13 @@
 
         <div class="toolbar-group toolbar-group-right">
           <div class="segmented icon-segmented" role="group" aria-label="视图模式">
-            <button data-view="editor" class="seg-icon-btn" title="纯编辑模式" data-i18n-tooltip="toolbar.viewEditor">
+            <button data-view="wysiwyg" class="seg-icon-btn active" title="所见即所得模式" data-i18n-tooltip="toolbar.viewWysiwyg">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M9.504.43a1.516 1.516 0 0 1 2.437 1.713L10.415 5.5h2.123c1.57 0 2.346 1.909 1.22 3.004l-7.34 7.142a1.249 1.249 0 0 1-.871.354h-.302a1.25 1.25 0 0 1-1.157-1.723L5.633 10.5H3.462c-1.57 0-2.346-1.909-1.22-3.004L9.504.429Zm1.04 1.07a.016.016 0 0 0-.026-.004L3.258 8.56a.25.25 0 0 0 .174.44h2.984a.75.75 0 0 1 .693 1.038l-1.59 3.854 7.196-6.999a.25.25 0 0 0-.174-.44H9.25a.75.75 0 0 1-.686-1.055Z"/></svg>
+            </button>
+            <button data-view="editor" class="seg-icon-btn" title="纯源码编辑模式" data-i18n-tooltip="toolbar.viewEditor">
               <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M11.013 1.427a1.75 1.75 0 0 1 2.474 0l1.086 1.086a1.75 1.75 0 0 1 0 2.474l-8.61 8.61c-.21.21-.47.364-.756.445l-3.251.93a.75.75 0 0 1-.927-.928l.929-3.25c.081-.286.235-.547.445-.758l8.61-8.61Zm.176 4.823L9.75 4.81l-6.286 6.287a.253.253 0 0 0-.064.108l-.558 1.953 1.953-.558a.253.253 0 0 0 .108-.064Zm1.238-3.763a.25.25 0 0 0-.354 0L10.811 3.75l1.439 1.44 1.263-1.263a.25.25 0 0 0 0-.354Z"/></svg>
             </button>
-            <button data-view="split" class="seg-icon-btn active" title="左右分栏对比模式" data-i18n-tooltip="toolbar.viewSplit">
+            <button data-view="split" class="seg-icon-btn" title="左右分栏对比模式" data-i18n-tooltip="toolbar.viewSplit">
               <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M0 2.75C0 1.784.784 1 1.75 1h12.5c.966 0 1.75.784 1.75 1.75v10.5A1.75 1.75 0 0 1 14.25 15H1.75A1.75 1.75 0 0 1 0 13.25Zm1.75-.25a.25.25 0 0 0-.25.25v10.5c0 .138.112.25.25.25H7.25V2.5Zm7 0v11h5.5a.25.25 0 0 0 .25-.25V2.75a.25.25 0 0 0-.25-.25Z"/></svg>
             </button>
             <button data-view="preview" class="seg-icon-btn" title="纯预览阅读模式" data-i18n-tooltip="toolbar.viewPreview">
@@ -235,7 +238,7 @@
       </div>
 
       <!-- Main Split Workspace -->
-      <main id="workspace" class="workspace view-split">
+      <main id="workspace" class="workspace view-wysiwyg">
         <div id="primary-pane-wrap" class="primary-pane-wrap">
           <div id="compare-left-bar" class="compare-bar hidden">
             <select id="compare-left-select" class="compare-select" title="选择左侧文件" data-i18n-tooltip="compare.leftSelect"></select>
@@ -404,7 +407,8 @@
           <label class="dialog-row">
             <span data-i18n="settings.newView">新建空白文档默认视图</span>
             <select id="set-new-view">
-              <option value="split" data-i18n="settings.viewSplitRec">左右分栏（推荐）</option>
+              <option value="wysiwyg" data-i18n="settings.viewWysiwygRec">所见即所得（推荐）</option>
+              <option value="split" data-i18n="settings.viewSplitRec">左右分栏</option>
               <option value="editor" data-i18n="settings.viewEditor">纯编辑</option>
               <option value="preview" data-i18n="settings.viewPreview">纯预览</option>
             </select>
@@ -412,7 +416,8 @@
           <label class="dialog-row">
             <span data-i18n="settings.openView">打开已有文档默认视图</span>
             <select id="set-open-view">
-              <option value="preview" data-i18n="settings.viewPreviewRec">纯预览（推荐）</option>
+              <option value="wysiwyg" data-i18n="settings.viewWysiwygRec">所见即所得（推荐）</option>
+              <option value="preview" data-i18n="settings.viewPreviewRec">纯预览</option>
               <option value="split" data-i18n="settings.viewSplit">左右分栏</option>
               <option value="editor" data-i18n="settings.viewEditor">纯编辑</option>
             </select>

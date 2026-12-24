@@ -1,6 +1,6 @@
 import { EditorState } from "@codemirror/state";
 
-export type ViewMode = "split" | "editor" | "preview";
+export type ViewMode = "wysiwyg" | "split" | "editor" | "preview";
 export type ThemeMode = "light" | "dark";
 
 export interface TabDoc {

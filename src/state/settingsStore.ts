@@ -116,8 +116,8 @@ export function defaultSettings(): UserSettings {
   return {
     language: "system",
     themePreference: "system",
-    defaultNewViewMode: "split",
-    defaultOpenViewMode: "preview",
+    defaultNewViewMode: "wysiwyg",
+    defaultOpenViewMode: "wysiwyg",
     defaultEncoding: "UTF-8",
     defaultLineEnding: "CRLF",
     editorFontSize: 14,
@@ -132,6 +132,12 @@ export function defaultSettings(): UserSettings {
     splitPercent: 50,
     shortcuts: buildDefaultShortcuts(),
   };
+}
+
+function normalizeViewMode(mode: unknown, fallback: ViewMode): ViewMode {
+  return mode === "wysiwyg" || mode === "split" || mode === "editor" || mode === "preview"
+    ? mode
+    : fallback;
 }
 
 export function loadUserSettings(): UserSettings {
@@ -149,8 +155,14 @@ export function loadUserSettings(): UserSettings {
           parsed.language === "zh-CN" || parsed.language === "en-US" || parsed.language === "system"
             ? parsed.language
             : base.language,
-        defaultNewViewMode: parsed.defaultNewViewMode ?? parsed.defaultViewMode ?? base.defaultNewViewMode,
-        defaultOpenViewMode: parsed.defaultOpenViewMode ?? base.defaultOpenViewMode,
+        defaultNewViewMode: normalizeViewMode(
+          parsed.defaultNewViewMode ?? parsed.defaultViewMode,
+          base.defaultNewViewMode
+        ),
+        defaultOpenViewMode: normalizeViewMode(
+          parsed.defaultOpenViewMode,
+          base.defaultOpenViewMode
+        ),
         editorFontSize: clampNumber(parsed.editorFontSize, 11, 26, base.editorFontSize),
         previewFontSize: clampNumber(parsed.previewFontSize, 11, 26, base.previewFontSize),
         splitPercent: clampNumber(parsed.splitPercent, 20, 80, base.splitPercent),

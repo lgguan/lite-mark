@@ -27,6 +27,10 @@ import {
 import { tags } from "@lezer/highlight";
 import { toCodeMirrorKey } from "../state/settingsStore";
 import {
+  createLivePreviewExtension,
+  refreshLivePreviewEffect,
+} from "./livePreview";
+import {
   handleSmartEnter,
   insertCodeBlockCommand,
   insertLinkCommand,
@@ -107,6 +111,8 @@ export interface EditorManagerCallbacks {
   onCursorChanged: (line: number, col: number) => void;
   onPasteImage: (fileName: string, dataUrl: string) => void;
   onFloatingToolbarRequest: (info: FloatingSelectionInfo | null) => void;
+  onOpenLink?: (href: string) => void;
+  onOpenImageLightbox?: (src: string) => void;
 }
 
 export interface EditorAppearance {
@@ -114,6 +120,8 @@ export interface EditorAppearance {
   fontSize: number;
   lineWrapping: boolean;
   shortcuts: Record<string, string>;
+  livePreview?: boolean;
+  docPath?: string | null;
 }
 
 export class EditorManager {
@@ -123,6 +131,9 @@ export class EditorManager {
   private keymapCompartment = new Compartment();
   private fontCompartment = new Compartment();
   private wrapCompartment = new Compartment();
+  private livePreviewCompartment = new Compartment();
+  private currentTheme: "light" | "dark";
+  private currentDocPath: string | null = null;
   private callbacks: EditorManagerCallbacks;
   private lastPointerPos: { x: number; y: number } | null = null;
   private suppressSelectionPopup = false;
@@ -134,10 +145,23 @@ export class EditorManager {
     callbacks: EditorManagerCallbacks
   ) {
     this.callbacks = callbacks;
+    this.currentTheme = appearance.theme;
+    this.currentDocPath = appearance.docPath ?? null;
     const state = this.createState(initialContent, appearance);
     this.view = new EditorView({
       state,
       parent: container,
+    });
+  }
+
+  private buildLivePreviewExt(): Extension {
+    return createLivePreviewExtension({
+      getDocPath: () => this.currentDocPath,
+      getTheme: () => this.currentTheme,
+      onToggleTaskAtLine: (lineZeroBased, checked) =>
+        this.toggleTaskAtLine(lineZeroBased, checked),
+      onOpenLink: (href) => this.callbacks.onOpenLink?.(href),
+      onOpenImageLightbox: (src) => this.callbacks.onOpenImageLightbox?.(src),
     });
   }
 
@@ -162,13 +186,14 @@ export class EditorManager {
     ];
   }
 
-  private buildFontTheme(fontSize: number): Extension {
-    const monoFont =
-      '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace';
+  private buildFontTheme(fontSize: number, livePreview = false): Extension {
+    const bodyFont = livePreview
+      ? '"Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif'
+      : '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace';
     return EditorView.theme({
-      "&": { fontSize: `${fontSize}px`, fontFamily: monoFont },
-      ".cm-scroller": { fontFamily: monoFont, lineHeight: "1.65" },
-      ".cm-content": { fontFamily: monoFont },
+      "&": { fontSize: `${fontSize}px`, fontFamily: bodyFont },
+      ".cm-scroller": { fontFamily: bodyFont, lineHeight: livePreview ? "1.7" : "1.65" },
+      ".cm-content": { fontFamily: bodyFont },
     });
   }
 
@@ -184,8 +209,13 @@ export class EditorManager {
       highlightSelectionMatches(),
       search({ top: true }),
       this.wrapCompartment.of(appearance.lineWrapping ? EditorView.lineWrapping : []),
-      this.fontCompartment.of(this.buildFontTheme(appearance.fontSize)),
+      this.fontCompartment.of(
+        this.buildFontTheme(appearance.fontSize, Boolean(appearance.livePreview))
+      ),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
+      this.livePreviewCompartment.of(
+        appearance.livePreview ? this.buildLivePreviewExt() : []
+      ),
       this.themeCompartment.of(
         appearance.theme === "dark" ? darkEditorTheme : lightEditorTheme
       ),
@@ -321,23 +351,42 @@ export class EditorManager {
   }
 
   public applyAppearance(appearance: EditorAppearance): void {
-    this.view.dispatch({
-      effects: [
-        this.themeCompartment.reconfigure(
-          appearance.theme === "dark" ? darkEditorTheme : lightEditorTheme
-        ),
-        this.syntaxCompartment.reconfigure(
-          appearance.theme === "dark"
-            ? syntaxHighlighting(darkHighlightStyle)
-            : syntaxHighlighting(defaultHighlightStyle)
-        ),
-        this.fontCompartment.reconfigure(this.buildFontTheme(appearance.fontSize)),
-        this.wrapCompartment.reconfigure(appearance.lineWrapping ? EditorView.lineWrapping : []),
-        this.keymapCompartment.reconfigure(
-          keymap.of(this.buildMarkdownKeymap(appearance.shortcuts))
-        ),
-      ],
-    });
+    const nextLive = Boolean(appearance.livePreview);
+    const nextPath = appearance.docPath ?? null;
+    // Read live-preview compartment directly from current state so tab swaps always stay in sync
+    const currentExt = this.livePreviewCompartment.get(this.view.state);
+    const stateHasLive = Array.isArray(currentExt) ? currentExt.length > 0 : Boolean(currentExt);
+    const liveChanged = nextLive !== stateHasLive;
+    const needRefresh =
+      nextLive &&
+      (this.currentTheme !== appearance.theme || this.currentDocPath !== nextPath);
+
+    this.currentTheme = appearance.theme;
+    this.currentDocPath = nextPath;
+
+    const effects = [
+      this.themeCompartment.reconfigure(
+        appearance.theme === "dark" ? darkEditorTheme : lightEditorTheme
+      ),
+      this.syntaxCompartment.reconfigure(
+        appearance.theme === "dark"
+          ? syntaxHighlighting(darkHighlightStyle)
+          : syntaxHighlighting(defaultHighlightStyle)
+      ),
+      this.fontCompartment.reconfigure(
+        this.buildFontTheme(appearance.fontSize, nextLive)
+      ),
+      this.wrapCompartment.reconfigure(appearance.lineWrapping ? EditorView.lineWrapping : []),
+      this.keymapCompartment.reconfigure(
+        keymap.of(this.buildMarkdownKeymap(appearance.shortcuts))
+      ),
+      ...(liveChanged
+        ? [this.livePreviewCompartment.reconfigure(nextLive ? this.buildLivePreviewExt() : [])]
+        : []),
+      ...(needRefresh && !liveChanged ? [refreshLivePreviewEffect.of(undefined)] : []),
+    ];
+
+    this.view.dispatch({ effects });
   }
 
   public jumpToLine(lineOneBased: number): void {

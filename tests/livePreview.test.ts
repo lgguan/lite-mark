@@ -1,0 +1,194 @@
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { describe, expect, it, vi } from "vitest";
+import { EditorManager } from "../src/editor/editorManager";
+import {
+  createLivePreviewExtension,
+  findInlineExtMatches,
+  findMultiLineBlocks,
+  rangesOverlap,
+  selectionOverlapsLines,
+  selectionOverlapsRange,
+} from "../src/editor/livePreview";
+import { extractTocHeadings } from "../src/preview/markdownEngine";
+import { resolveMarkdownImageSrc } from "../src/preview/previewRenderer";
+import { defaultSettings, loadUserSettings } from "../src/state/settingsStore";
+
+function createTestEditorState(doc: string, cursorPos = 0): EditorState {
+  return EditorState.create({
+    doc,
+    selection: EditorSelection.cursor(cursorPos),
+    extensions: [markdown({ base: markdownLanguage })],
+  });
+}
+
+describe("livePreview helpers", () => {
+  it("detects inclusive selection overlap and line overlap accurately", () => {
+    expect(rangesOverlap(2, 5, 5, 8)).toBe(true);
+    expect(rangesOverlap(2, 4, 5, 8)).toBe(false);
+
+    const state = createTestEditorState("alpha\n**bold**\nomega", 8);
+    expect(selectionOverlapsRange(state.selection, 6, 14)).toBe(true);
+    expect(selectionOverlapsRange(state.selection, 0, 5)).toBe(false);
+    expect(selectionOverlapsLines(state.selection, state.doc, 6, 14)).toBe(true);
+    expect(selectionOverlapsLines(state.selection, state.doc, 15, 20)).toBe(false);
+  });
+
+  it("extracts frontmatter, math, mermaid, table, and alert blocks in order", () => {
+    const doc = [
+      "---",
+      "title: Test",
+      "---",
+      "",
+      "$$",
+      "E = mc^2",
+      "$$",
+      "",
+      "```mermaid",
+      "graph TD; A-->B;",
+      "```",
+      "",
+      "```powershell",
+      "Write-Host 'hi'",
+      "```",
+      "",
+      "| A | B |",
+      "| --- | --- |",
+      "| 1 | 2 |",
+      "",
+      "> [!NOTE]",
+      "> Alert body",
+    ].join("\n");
+
+    const state = createTestEditorState(doc, 0);
+    const blocks = findMultiLineBlocks(state);
+    expect(blocks.map((b) => b.kind)).toEqual([
+      "frontmatter",
+      "math",
+      "mermaid",
+      "code",
+      "table",
+      "alert",
+    ]);
+  });
+
+  it("extracts inline extension marks while skipping code spans", () => {
+    const line = "==hi== and `==skip==` plus $x^2$ and H~2~O and 2^3^[^fn1]";
+    const codeStart = line.indexOf("`");
+    const codeEnd = line.indexOf("`", codeStart + 1) + 1;
+    const matches = findInlineExtMatches(line, 100, [{ from: 100 + codeStart, to: 100 + codeEnd }]);
+
+    expect(matches.map((m) => [m.kind, m.inner])).toEqual([
+      ["highlight", "hi"],
+      ["math", "x^2"],
+      ["sub", "2"],
+      ["sup", "3"],
+      ["footnoteRef", "fn1"],
+    ]);
+  });
+
+  it("mounts CM6 live preview view and toggles source marks when cursor enters", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+
+    const doc =
+      "# Title\n\nNormal **bold** text[^1]\n\n- [ ] Task\n\n```ts\nconst x = 1;\n```\n\n[^1]: Footnote detail";
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          markdown({ base: markdownLanguage }),
+          createLivePreviewExtension({
+            getDocPath: () => null,
+            getTheme: () => "light",
+            onToggleTaskAtLine: vi.fn(),
+            onOpenLink: vi.fn(),
+            onOpenImageLightbox: vi.fn(),
+          }),
+        ],
+      }),
+    });
+
+    // Cursor on line 1 ("# Title"): "**bold**", footnote, and fenced code block are rendered
+    expect(host.querySelector(".cm-lp-strong")?.textContent).toBe("bold");
+    expect(host.querySelector("input.cm-lp-task-checkbox")).not.toBeNull();
+    expect(host.querySelector(".cm-lp-footnote-ref")?.textContent).toBe("[1]");
+    expect(host.querySelector(".cm-lp-footnote-def-badge")?.textContent).toBe("[^1] ↩");
+    expect(host.querySelector(".cm-lp-code-block .lm-code-header span")?.textContent).toBe("ts");
+
+    // Move cursor into "**bold**" -> reveals raw "**"
+    const boldPos = doc.indexOf("bold");
+    view.dispatch({ selection: EditorSelection.cursor(boldPos) });
+    expect(host.querySelector(".cm-lp-strong")?.textContent).toBe("**bold**");
+
+    // Move cursor into code block -> reveals raw fenced source
+    const codePos = doc.indexOf("const x = 1;");
+    view.dispatch({ selection: EditorSelection.cursor(codePos) });
+    expect(host.querySelector(".cm-lp-code-block")).toBeNull();
+
+    view.destroy();
+    host.remove();
+  });
+
+  it("extracts TOC headings with 1-based line numbers and resolves images", () => {
+    const headings = extractTocHeadings("---\na: 1\n---\n\n# One\n\n## Two\n");
+    expect(headings).toEqual([
+      { id: "one", text: "One", level: 1, line: 5 },
+      { id: "two", text: "Two", level: 2, line: 7 },
+    ]);
+
+    expect(resolveMarkdownImageSrc("https://example.com/a.png", null)).toBe(
+      "https://example.com/a.png"
+    );
+    expect(resolveMarkdownImageSrc("assets/shot.png", null)).toBe("assets/shot.png");
+  });
+
+  it("defaults new and opened document views to wysiwyg", () => {
+    const defaults = defaultSettings();
+    expect(defaults.defaultNewViewMode).toBe("wysiwyg");
+    expect(defaults.defaultOpenViewMode).toBe("wysiwyg");
+    localStorage.clear();
+    expect(loadUserSettings().defaultNewViewMode).toBe("wysiwyg");
+  });
+
+  it("re-enables livePreview when swapping from a non-livePreview tab state", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+
+    const mgr = new EditorManager(
+      host,
+      "Initial",
+      { theme: "light", fontSize: 15, lineWrapping: true, shortcuts: {}, livePreview: true },
+      {
+        onDocChanged: () => {},
+        onCursorChanged: () => {},
+        onPasteImage: () => {},
+        onFloatingToolbarRequest: () => {},
+      }
+    );
+
+    // Simulate a state originally created while livePreview was false (e.g. session restore before activeTab)
+    const staleTabState = mgr.createState("Heading line\n\n**bold**", {
+      theme: "light",
+      fontSize: 14,
+      lineWrapping: true,
+      shortcuts: {},
+      livePreview: false,
+    });
+
+    mgr.swapState(staleTabState, {
+      theme: "light",
+      fontSize: 15,
+      lineWrapping: true,
+      shortcuts: {},
+      livePreview: true,
+    });
+
+    expect(host.querySelector(".cm-lp-strong")?.textContent).toBe("bold");
+    mgr.view.destroy();
+    host.remove();
+  });
+});

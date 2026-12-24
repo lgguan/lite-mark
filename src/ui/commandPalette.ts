@@ -74,6 +74,7 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "table:cell-align-center", labelKey: "cmd.table:cell-align-center" },
   { id: "table:cell-align-right", labelKey: "cmd.table:cell-align-right" },
   { id: "table:cell-align-clear", labelKey: "cmd.table:cell-align-clear" },
+  { id: "view:wysiwyg", labelKey: "cmd.view:wysiwyg" },
   { id: "view:editor", labelKey: "cmd.view:editor" },
   { id: "view:split", labelKey: "cmd.view:split" },
   { id: "view:preview", labelKey: "cmd.view:preview" },

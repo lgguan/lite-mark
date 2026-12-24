@@ -381,23 +381,38 @@ export function renderMarkdownToSafeHtml(source: string): string {
   });
 }
 
-export function generateStaticMarkdownToc(source: string): string {
-  const { body } = extractFrontMatter(source);
-  const env: Record<string, unknown> = {};
+export interface ExtractedTocHeading {
+  id: string;
+  text: string;
+  level: number;
+  line: number;
+}
+
+export function extractTocHeadings(source: string): ExtractedTocHeading[] {
+  const { body, lineOffset } = extractFrontMatter(source);
+  const env: Record<string, unknown> = { lineOffset };
   const tokens = mdInstance.parse(body, env);
-  const headings: { id: string; text: string; level: number }[] = [];
+  const headings: ExtractedTocHeading[] = [];
 
   for (let i = 0; i < tokens.length; i++) {
     if (tokens[i].type === "heading_open") {
       const level = parseInt(tokens[i].tag.slice(1), 10) || 1;
       const id = tokens[i].attrGet("id") ?? "";
       const text = extractInlineHeadingText(tokens[i + 1]);
+      const rawLine = tokens[i].attrGet("data-line-start");
+      const zeroLine = rawLine !== null ? parseInt(rawLine, 10) : 0;
+      const line = Number.isNaN(zeroLine) ? 1 : zeroLine + 1;
       if (id && text) {
-        headings.push({ id, text, level });
+        headings.push({ id, text, level, line });
       }
     }
   }
 
+  return headings;
+}
+
+export function generateStaticMarkdownToc(source: string): string {
+  const headings = extractTocHeadings(source);
   if (headings.length === 0) {
     return t("toc.staticEmpty");
   }

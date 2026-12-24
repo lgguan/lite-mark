@@ -86,24 +86,33 @@ function resolveRelativeFsPath(baseDir: string, rel: string): string {
   return baseParts.join("/");
 }
 
-function rewriteDomImageSources(container: HTMLElement, docPath: string | null): void {
+export function resolveMarkdownImageSrc(raw: string, docPath: string | null): string {
+  if (!raw || isRemoteOrDataUrl(raw)) return raw;
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    decoded = raw;
+  }
+
+  if (/^[a-zA-Z]:[\\/]/.test(decoded)) {
+    return convertFileSrc(decoded);
+  }
   const docDir = resolveDocDir(docPath);
+  if (docDir) {
+    return convertFileSrc(resolveRelativeFsPath(docDir, decoded));
+  }
+  return raw;
+}
+
+function rewriteDomImageSources(container: HTMLElement, docPath: string | null): void {
   const imgs = container.querySelectorAll("img");
   imgs.forEach((img) => {
     const raw = img.getAttribute("src");
-    if (!raw || isRemoteOrDataUrl(raw)) return;
-    let decoded = raw;
-    try {
-      decoded = decodeURIComponent(raw);
-    } catch {
-      decoded = raw;
-    }
-
-    if (/^[a-zA-Z]:[\\/]/.test(decoded)) {
-      img.setAttribute("src", convertFileSrc(decoded));
-    } else if (docDir) {
-      const joined = resolveRelativeFsPath(docDir, decoded);
-      img.setAttribute("src", convertFileSrc(joined));
+    if (!raw) return;
+    const resolved = resolveMarkdownImageSrc(raw, docPath);
+    if (resolved !== raw) {
+      img.setAttribute("src", resolved);
     }
   });
 }
@@ -112,6 +121,7 @@ export interface TocHeadingItem {
   id: string;
   text: string;
   level: number;
+  line?: number;
 }
 
 export interface PreviewCallbacks {
@@ -269,6 +279,26 @@ export class PreviewRenderer {
   }
 }
 
+export async function renderMermaidCached(
+  code: string,
+  theme: "light" | "dark"
+): Promise<string> {
+  const key = `${theme}:${simpleHash(code)}`;
+  const cached = mermaidCache.get(key);
+  if (cached) return cached;
+
+  const mermaid = await ensureMermaidTheme(theme);
+  try {
+    const id = `lm-mmd-${++mermaidCounter}`;
+    const { svg } = await mermaid.render(id, code);
+    setMermaidCache(key, svg);
+    return svg;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return `<div class="lm-mermaid-error">${t("preview.mermaidErr", { err: msg }).replace(/</g, "&lt;")}</div>`;
+  }
+}
+
 async function renderMermaidInElement(
   root: HTMLElement,
   theme: "light" | "dark",
@@ -278,8 +308,6 @@ async function renderMermaidInElement(
     root.querySelectorAll<HTMLElement>(".lm-mermaid-container[data-mermaid]")
   );
   if (nodes.length === 0) return;
-
-  const mermaid = await ensureMermaidTheme(theme);
 
   for (const node of nodes) {
     if (!isCurrent()) return;
@@ -292,23 +320,9 @@ async function renderMermaidInElement(
       continue;
     }
 
-    const key = `${theme}:${simpleHash(code)}`;
-    const cached = mermaidCache.get(key);
-    if (cached) {
-      node.innerHTML = cached;
-      continue;
-    }
-
-    try {
-      const id = `lm-mmd-${++mermaidCounter}`;
-      const { svg } = await mermaid.render(id, code);
-      if (!isCurrent()) return;
-      setMermaidCache(key, svg);
-      node.innerHTML = svg;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      node.innerHTML = `<div class="lm-mermaid-error">${t("preview.mermaidErr", { err: msg }).replace(/</g, "&lt;")}</div>`;
-    }
+    const html = await renderMermaidCached(code, theme);
+    if (!isCurrent()) return;
+    node.innerHTML = html;
   }
 }
 

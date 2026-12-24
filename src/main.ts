@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm, message, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { EditorAppearance, EditorManager, FloatingSelectionInfo } from "./editor/editorManager";
 import { applyI18nToDom, getLocale, resolveLocale, setLocale, t } from "./i18n";
@@ -28,7 +29,7 @@ import {
   toggleLinePrefixMode,
 } from "./editor/markdownCommands";
 import { insertTableCommand, runTableMutation } from "./editor/tableCommands";
-import { generateStaticMarkdownToc } from "./preview/markdownEngine";
+import { extractTocHeadings, generateStaticMarkdownToc } from "./preview/markdownEngine";
 import {
   TocHeadingItem,
   PreviewRenderer,
@@ -207,12 +208,20 @@ class LiteMarkApp {
     }
   }
 
-  private getEditorAppearance(): EditorAppearance {
+  private getEditorAppearance(override?: {
+    viewMode?: ViewMode;
+    docPath?: string | null;
+  }): EditorAppearance {
+    const active = this.store.getActiveTab();
+    const resolvedMode = override?.viewMode ?? active?.viewMode ?? this.settings.defaultNewViewMode;
+    const isWysiwyg = !this.compareActive && resolvedMode === "wysiwyg";
     return {
       theme: this.activeTheme,
-      fontSize: this.settings.editorFontSize,
-      lineWrapping: this.settings.lineWrapping,
+      fontSize: isWysiwyg ? this.settings.previewFontSize : this.settings.editorFontSize,
+      lineWrapping: isWysiwyg ? true : this.settings.lineWrapping,
       shortcuts: this.settings.shortcuts,
+      livePreview: isWysiwyg,
+      docPath: override && "docPath" in override ? override.docPath ?? null : active?.filePath ?? null,
     };
   }
 
@@ -246,12 +255,34 @@ class LiteMarkApp {
         if (this.isSwappingTab) return;
         this.cursorPos = { line, col };
         this.elStatusCursor.textContent = t("status.cursor", { line, col });
+        if (!this.compareActive && this.store.getActiveTab()?.viewMode === "wysiwyg") {
+          this.updateActiveTocItem();
+        }
       },
       onPasteImage: (fileName, dataUrl) => {
         void this.handlePastedImage(fileName, dataUrl);
       },
       onFloatingToolbarRequest: (info) => {
         this.positionFloatingToolbar(info);
+      },
+      onOpenLink: (href) => {
+        if (
+          href.startsWith("http://") ||
+          href.startsWith("https://") ||
+          href.startsWith("mailto:")
+        ) {
+          void openUrl(href);
+        } else if (href.startsWith("#")) {
+          const targetId = decodeURIComponent(href.slice(1));
+          const hit = this.currentHeadings.find((h) => h.id === targetId);
+          if (hit?.line) {
+            this.editor.jumpToLine(hit.line);
+          }
+        }
+      },
+      onOpenImageLightbox: (src) => {
+        this.elLightboxImg.src = src;
+        this.elLightbox.classList.remove("hidden");
       },
     });
 
@@ -276,7 +307,7 @@ class LiteMarkApp {
     this.compareEditor = new EditorManager(
       this.elCompareEditorHost,
       "",
-      this.getEditorAppearance(),
+      this.getEditorAppearance({ viewMode: "editor", docPath: null }),
       {
         onDocChanged: (state, text) => {
           if (this.isSwappingCompare || !this.mountedCompareTabId) return;
@@ -376,7 +407,9 @@ class LiteMarkApp {
     this.applyTocVisibility();
     this.applySplitPercent(this.settings.splitPercent);
     this.editor.applyAppearance(this.getEditorAppearance());
-    this.compareEditor.applyAppearance(this.getEditorAppearance());
+    this.compareEditor.applyAppearance(
+      this.getEditorAppearance({ viewMode: "editor", docPath: null })
+    );
 
     const active = this.store.getActiveTab();
     if (active) {
@@ -434,7 +467,12 @@ class LiteMarkApp {
         active.viewMode = mode;
       }
     }
-    this.elWorkspace.classList.remove("view-editor", "view-split", "view-preview");
+    this.elWorkspace.classList.remove(
+      "view-wysiwyg",
+      "view-editor",
+      "view-split",
+      "view-preview"
+    );
     this.elWorkspace.classList.add(`view-${mode}`);
     document.querySelectorAll<HTMLButtonElement>(".seg-icon-btn[data-view]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.view === mode);
@@ -444,6 +482,15 @@ class LiteMarkApp {
     } else {
       this.elEditorPane.style.flex = "";
       this.elPreviewPane.style.flex = "";
+    }
+    this.editor.applyAppearance(this.getEditorAppearance());
+    window.requestAnimationFrame(() => this.editor.view.requestMeasure());
+    if (mode === "wysiwyg" && !this.compareActive) {
+      this.currentHeadings = extractTocHeadings(this.editor.view.state.doc.toString());
+      this.collapsedHeadingIndexes.clear();
+      this.renderTocOutline();
+    } else if ((mode === "split" || mode === "preview") && !this.compareActive) {
+      this.schedulePreviewRender();
     }
     this.applyTocVisibility();
     this.positionFloatingToolbar(null);
@@ -548,7 +595,10 @@ class LiteMarkApp {
         this.flushMountedCompareEditor();
         this.isSwappingCompare = true;
         try {
-          this.compareEditor.swapState(rTab.editorState, this.getEditorAppearance());
+          this.compareEditor.swapState(
+            rTab.editorState,
+            this.getEditorAppearance({ viewMode: "editor", docPath: rTab.filePath })
+          );
           this.mountedCompareTabId = rTab.id;
         } finally {
           this.isSwappingCompare = false;
@@ -620,6 +670,7 @@ class LiteMarkApp {
     const defaultView = opts.filePath
       ? this.settings.defaultOpenViewMode
       : this.settings.defaultNewViewMode;
+    const resolvedViewMode = opts.viewMode ?? defaultView;
     const tab: TabDoc = {
       id,
       title:
@@ -630,8 +681,11 @@ class LiteMarkApp {
       isDirty: opts.isDirty ?? false,
       encoding: opts.encoding ?? this.settings.defaultEncoding,
       lineEnding: opts.lineEnding ?? this.settings.defaultLineEnding,
-      viewMode: opts.viewMode ?? defaultView,
-      editorState: this.editor.createState(content, this.getEditorAppearance()),
+      viewMode: resolvedViewMode,
+      editorState: this.editor.createState(
+        content,
+        this.getEditorAppearance({ viewMode: resolvedViewMode, docPath: opts.filePath ?? null })
+      ),
       externalModified: false,
       scrollTop: opts.scrollTop ?? 0,
     };
@@ -682,14 +736,16 @@ class LiteMarkApp {
 
     const text = next.editorState.doc.toString();
     this.updateStats(text);
-    void this.preview.render(text, next.filePath, this.activeTheme).then(() => {
-      this.sync.invalidateAnchors();
-      if (this.store.activeTabId === next.id) {
-        this.sync.suppressBriefly(300);
-        this.elPreviewPane.scrollTop = next.scrollTop;
-        this.updateActiveTocItem();
-      }
-    });
+    if (this.compareActive || (next.viewMode !== "wysiwyg" && next.viewMode !== "editor")) {
+      void this.preview.render(text, next.filePath, this.activeTheme).then(() => {
+        this.sync.invalidateAnchors();
+        if (this.store.activeTabId === next.id) {
+          this.sync.suppressBriefly(300);
+          this.elPreviewPane.scrollTop = next.scrollTop;
+          this.updateActiveTocItem();
+        }
+      });
+    }
     if (next.viewMode !== "preview" && !this.renamingTabId) {
       this.editor.view.focus();
     }
@@ -996,8 +1052,17 @@ class LiteMarkApp {
       this.previewTimer = null;
       const cur = this.store.getActiveTab();
       if (!cur || cur.id !== this.mountedTabId) return;
+      const text = this.editor.view.state.doc.toString();
+      if (!this.compareActive && cur.viewMode === "wysiwyg") {
+        this.currentHeadings = extractTocHeadings(text);
+        this.renderTocOutline();
+        return;
+      }
+      if (!this.compareActive && cur.viewMode === "editor") {
+        return;
+      }
       void this.preview
-        .render(this.editor.view.state.doc.toString(), cur.filePath, this.activeTheme)
+        .render(text, cur.filePath, this.activeTheme)
         .then(() => this.sync.invalidateAnchors());
     }, delay);
   }
@@ -1062,7 +1127,10 @@ class LiteMarkApp {
                 if (d.isDirty) {
                   existing.editorState = this.editor.createState(
                     d.content,
-                    this.getEditorAppearance()
+                    this.getEditorAppearance({
+                      viewMode: existing.viewMode,
+                      docPath: existing.filePath,
+                    })
                   );
                   existing.isDirty = true;
                 }
@@ -1189,7 +1257,12 @@ class LiteMarkApp {
       row.appendChild(label);
 
       row.addEventListener("click", () => {
-        this.preview.scrollToAnchor(item.id);
+        const active = this.store.getActiveTab();
+        if (!this.compareActive && active?.viewMode === "wysiwyg" && item.line) {
+          this.editor.jumpToLine(item.line);
+        } else {
+          this.preview.scrollToAnchor(item.id);
+        }
         this.setTocActiveItem(item.id);
       });
 
@@ -1207,6 +1280,21 @@ class LiteMarkApp {
 
   private updateActiveTocItem(): void {
     if (this.currentHeadings.length === 0 || this.elTocSidebar.classList.contains("hidden")) {
+      return;
+    }
+    const active = this.store.getActiveTab();
+    if (!this.compareActive && active?.viewMode === "wysiwyg") {
+      let activeId = this.currentHeadings[0]?.id ?? "";
+      for (const h of this.currentHeadings) {
+        if (h.line !== undefined && h.line <= this.cursorPos.line) {
+          activeId = h.id;
+        } else {
+          break;
+        }
+      }
+      if (activeId) {
+        this.setTocActiveItem(activeId);
+      }
       return;
     }
     const paneTop = this.elPreviewPane.getBoundingClientRect().top;
@@ -1715,6 +1803,10 @@ class LiteMarkApp {
         runTableMutation(this.editor.view, { type: "align-cell", align: "clear" });
         break;
 
+      case "view:wysiwyg":
+        if (this.compareActive) this.toggleCompareMode(false);
+        this.applyViewMode("wysiwyg");
+        break;
       case "view:editor":
         if (this.compareActive) this.toggleCompareMode(false);
         this.applyViewMode("editor");
