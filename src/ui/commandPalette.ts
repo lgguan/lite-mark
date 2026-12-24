@@ -16,8 +16,10 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "edit:undo", labelKey: "cmd.edit:undo" },
   { id: "edit:redo", labelKey: "cmd.edit:redo" },
   { id: "edit:find", labelKey: "cmd.edit:find" },
+  { id: "edit:find-in-workspace", labelKey: "cmd.edit:find-in-workspace" },
   { id: "edit:indent", labelKey: "cmd.edit:indent" },
   { id: "edit:outdent", labelKey: "cmd.edit:outdent" },
+  { id: "app:quick-open", labelKey: "cmd.app:quick-open" },
   { id: "app:settings", labelKey: "cmd.app:settings" },
   { id: "export:html", labelKey: "cmd.export:html" },
   { id: "export:pdf", labelKey: "cmd.export:pdf" },
@@ -125,34 +127,132 @@ export function getSlashCommands(query: string): CommandItem[] {
   });
 }
 
+export interface QuickOpenEntry {
+  label: string;
+  path: string;
+  line?: number;
+  detail?: string;
+}
+
 export interface CommandPaletteDeps {
   getShortcuts: () => Record<string, string>;
   onExecute: (cmdId: string) => void;
   onCloseFocus: () => void;
+  getQuickOpenItems?: () => Promise<QuickOpenEntry[]>;
+  searchWorkspaceText?: (query: string) => Promise<QuickOpenEntry[]>;
+  onOpenFileTarget?: (path: string, line?: number) => void;
 }
 
+type PaletteMode = "commands" | "quick-open" | "workspace-search";
+
 /**
- * Manages the searchable command palette overlay and keyboard selection.
+ * Manages the searchable command palette, Quick Open (Ctrl+P), and Workspace Search overlay.
  */
 export class CommandPaletteController {
   private elOverlay = document.getElementById("palette-overlay")!;
   private elInput = document.getElementById("palette-input") as HTMLInputElement;
   private elList = document.getElementById("palette-list")!;
   private selectedIndex = 0;
+  private mode: PaletteMode = "commands";
+  private quickItems: QuickOpenEntry[] = [];
+  private searchResults: QuickOpenEntry[] = [];
+  private searchTimer: number | null = null;
+  private searchToken = 0;
 
   constructor(private deps: CommandPaletteDeps) {
     this.bindEvents();
   }
 
   public open(): void {
+    this.mode = "commands";
     this.elInput.value = "";
+    this.elInput.placeholder = t("palette.placeholder");
     this.selectedIndex = 0;
     this.render("");
     this.elOverlay.classList.remove("hidden");
     this.elInput.focus();
   }
 
+  public async openQuickOpen(): Promise<void> {
+    this.mode = "quick-open";
+    this.elInput.value = "";
+    this.elInput.placeholder = t("palette.quickOpenPlaceholder");
+    this.selectedIndex = 0;
+    this.quickItems = (await this.deps.getQuickOpenItems?.()) ?? [];
+    this.render("");
+    this.elOverlay.classList.remove("hidden");
+    this.elInput.focus();
+  }
+
+  public openWorkspaceSearch(): void {
+    this.mode = "workspace-search";
+    this.elInput.value = "";
+    this.elInput.placeholder = t("palette.searchPlaceholder");
+    this.selectedIndex = 0;
+    this.searchResults = [];
+    this.render("");
+    this.elOverlay.classList.remove("hidden");
+    this.elInput.focus();
+  }
+
   private render(query: string): void {
+    if (this.mode === "commands") {
+      this.renderCommands(query);
+    } else if (this.mode === "quick-open") {
+      this.renderEntries(this.filterQuickEntries(query), t("palette.noMatches"));
+    } else {
+      const emptyMsg = query.trim() ? t("palette.noMatches") : t("palette.searchTypeHint");
+      this.renderEntries(this.searchResults, emptyMsg);
+    }
+  }
+
+  private filterQuickEntries(query: string): QuickOpenEntry[] {
+    const q = query.trim().toLowerCase();
+    if (!q) return this.quickItems.slice(0, 100);
+    return this.quickItems
+      .filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          (item.detail?.toLowerCase().includes(q) ?? false)
+      )
+      .slice(0, 100);
+  }
+
+  private renderEntries(entries: QuickOpenEntry[], emptyText: string): void {
+    this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, entries.length - 1));
+    this.elList.innerHTML = "";
+    if (entries.length === 0) {
+      const li = document.createElement("li");
+      li.className = "palette-empty";
+      li.textContent = emptyText;
+      this.elList.appendChild(li);
+      return;
+    }
+
+    entries.forEach((item, idx) => {
+      const li = document.createElement("li");
+      if (idx === this.selectedIndex) li.classList.add("selected");
+
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = item.label;
+      li.appendChild(labelSpan);
+
+      if (item.detail) {
+        const detailSpan = document.createElement("span");
+        detailSpan.className = "palette-shortcut";
+        detailSpan.textContent = item.detail;
+        li.appendChild(detailSpan);
+      }
+
+      li.addEventListener("click", () => {
+        this.elOverlay.classList.add("hidden");
+        this.deps.onOpenFileTarget?.(item.path, item.line);
+      });
+      this.elList.appendChild(li);
+    });
+  }
+
+  private renderCommands(query: string): void {
     const q = query.trim().toLowerCase();
     const filtered = COMMAND_LIST.filter((c) => {
       const label = t(c.labelKey);
@@ -189,19 +289,43 @@ export class CommandPaletteController {
   private bindEvents(): void {
     this.elInput.addEventListener("input", () => {
       this.selectedIndex = 0;
+      if (this.mode === "workspace-search") {
+        if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
+        const query = this.elInput.value;
+        if (!query.trim()) {
+          this.searchResults = [];
+          this.render(query);
+          return;
+        }
+        const token = ++this.searchToken;
+        this.searchTimer = window.setTimeout(() => {
+          this.searchTimer = null;
+          void this.deps.searchWorkspaceText?.(query).then((res) => {
+            if (token !== this.searchToken || this.mode !== "workspace-search") return;
+            this.searchResults = res;
+            this.selectedIndex = 0;
+            this.render(this.elInput.value);
+          });
+        }, 160);
+        return;
+      }
       this.render(this.elInput.value);
     });
 
     this.elInput.addEventListener("keydown", (e) => {
-      const items = this.elList.querySelectorAll("li");
+      const items = this.elList.querySelectorAll("li:not(.palette-empty)");
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        this.selectedIndex = Math.min(items.length - 1, this.selectedIndex + 1);
-        this.render(this.elInput.value);
+        if (items.length > 0) {
+          this.selectedIndex = Math.min(items.length - 1, this.selectedIndex + 1);
+          this.render(this.elInput.value);
+        }
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        this.selectedIndex = Math.max(0, this.selectedIndex - 1);
-        this.render(this.elInput.value);
+        if (items.length > 0) {
+          this.selectedIndex = Math.max(0, this.selectedIndex - 1);
+          this.render(this.elInput.value);
+        }
       } else if (e.key === "Enter") {
         e.preventDefault();
         const selected = items[this.selectedIndex] as HTMLElement | undefined;

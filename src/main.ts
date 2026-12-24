@@ -63,7 +63,7 @@ import {
   loadRecentFiles,
   pushRecentFile,
 } from "./state/tabStore";
-import { CommandPaletteController } from "./ui/commandPalette";
+import { CommandPaletteController, QuickOpenEntry } from "./ui/commandPalette";
 import { ExportModalsController } from "./ui/exportModals";
 import { SettingsModalController } from "./ui/settingsModal";
 
@@ -376,6 +376,82 @@ class LiteMarkApp {
       getShortcuts: () => this.settings.shortcuts,
       onExecute: (cmdId) => void this.executeCommand(cmdId),
       onCloseFocus: () => this.editor.view.focus(),
+      getQuickOpenItems: async () => {
+        const seen = new Set<string>();
+        const out: QuickOpenEntry[] = [];
+        const pushItem = (label: string, path: string, detail?: string) => {
+          const key = path.toLowerCase();
+          if (seen.has(key)) return;
+          seen.add(key);
+          out.push({ label, path, detail });
+        };
+        for (const tab of this.store.tabs) {
+          if (tab.filePath) {
+            pushItem(tab.title, tab.filePath, tab.isDirty ? "●" : undefined);
+          }
+        }
+        if (this.workspaceDir) {
+          try {
+            const files = await invoke<WorkspaceEntry[]>("list_workspace_files_recursive", {
+              rootPath: this.workspaceDir,
+              maxFiles: 2000,
+            });
+            for (const f of files) pushItem(f.name, f.path);
+          } catch {
+            // Ignore workspace scan error
+          }
+        }
+        for (const p of loadRecentFiles()) {
+          pushItem(extractFileName(p), p, p);
+        }
+        return out;
+      },
+      searchWorkspaceText: async (query) => {
+        if (this.workspaceDir) {
+          try {
+            const hits = await invoke<
+              { path: string; relPath: string; line: number; snippet: string }[]
+            >("search_workspace_text", {
+              rootPath: this.workspaceDir,
+              query,
+              maxResults: 200,
+            });
+            return hits.map((h) => ({
+              label: h.snippet || h.relPath,
+              path: h.path,
+              line: h.line,
+              detail: `${h.relPath}:${h.line}`,
+            }));
+          } catch {
+            return [];
+          }
+        }
+        const needle = query.trim().toLowerCase();
+        const tabHits: QuickOpenEntry[] = [];
+        for (const tab of this.store.tabs) {
+          const lines = this.getTabText(tab).split(/\r?\n/);
+          for (let i = 0; i < lines.length; i++) {
+            if (lines[i].toLowerCase().includes(needle)) {
+              tabHits.push({
+                label: lines[i].trim().slice(0, 120) || tab.title,
+                path: tab.filePath ?? `tab:${tab.id}`,
+                line: i + 1,
+                detail: `${tab.title}:${i + 1}`,
+              });
+              if (tabHits.length >= 200) return tabHits;
+            }
+          }
+        }
+        return tabHits;
+      },
+      onOpenFileTarget: (path, line) => {
+        if (path.startsWith("tab:")) {
+          this.activateTab(path.slice(4));
+          if (line) this.editor.jumpToLine(line);
+        } else {
+          void this.openFilePath(path, { line });
+        }
+      },
     });
 
     this.exportModals = new ExportModalsController({
@@ -1884,6 +1960,9 @@ class LiteMarkApp {
       case "edit:find":
         openSearchPanel(this.editor.view);
         break;
+      case "edit:find-in-workspace":
+        this.palette.openWorkspaceSearch();
+        break;
       case "edit:indent":
         indentMore(this.editor.view);
         this.editor.view.focus();
@@ -1891,6 +1970,9 @@ class LiteMarkApp {
       case "edit:outdent":
         indentLess(this.editor.view);
         this.editor.view.focus();
+        break;
+      case "app:quick-open":
+        void this.palette.openQuickOpen();
         break;
       case "app:palette":
         this.palette.open();

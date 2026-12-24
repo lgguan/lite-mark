@@ -47,6 +47,15 @@ pub struct WorkspaceEntry {
     pub is_dir: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSearchHit {
+    pub path: String,
+    pub rel_path: String,
+    pub line: u32,
+    pub snippet: String,
+}
+
 /// Resolve app data directory with portable-mode priority (no admin rights ever needed).
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
@@ -329,14 +338,12 @@ pub fn save_image_from_path(
     save_image_bytes(doc_path, suggested, &bytes, assets_dir)
 }
 
-#[tauri::command]
-pub fn list_workspace_entries(dir_path: String) -> Result<Vec<WorkspaceEntry>, String> {
-    let dir = PathBuf::from(&dir_path);
+fn read_filtered_dir_entries(dir: &Path) -> Result<Vec<WorkspaceEntry>, String> {
     if !dir.is_dir() {
-        return Err(format!("目录不存在: {dir_path}"));
+        return Err(format!("目录不存在: {}", dir.display()));
     }
 
-    let read_dir = fs::read_dir(&dir).map_err(|e| format!("读取目录失败 {dir_path}: {e}"))?;
+    let read_dir = fs::read_dir(dir).map_err(|e| format!("读取目录失败 {}: {e}", dir.display()))?;
     let mut entries: Vec<WorkspaceEntry> = Vec::new();
     for item in read_dir.flatten() {
         let path = item.path();
@@ -374,6 +381,96 @@ pub fn list_workspace_entries(dir_path: String) -> Result<Vec<WorkspaceEntry>, S
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     Ok(entries)
+}
+
+#[tauri::command]
+pub fn list_workspace_entries(dir_path: String) -> Result<Vec<WorkspaceEntry>, String> {
+    read_filtered_dir_entries(Path::new(&dir_path))
+}
+
+#[tauri::command]
+pub fn list_workspace_files_recursive(
+    root_path: String,
+    max_files: Option<usize>,
+) -> Result<Vec<WorkspaceEntry>, String> {
+    let root = PathBuf::from(&root_path);
+    if !root.is_dir() {
+        return Err(format!("目录不存在: {root_path}"));
+    }
+    let limit = max_files.unwrap_or(2000).clamp(1, 10000);
+    let mut stack = vec![root.clone()];
+    let mut files: Vec<WorkspaceEntry> = Vec::new();
+
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = read_filtered_dir_entries(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            if entry.is_dir {
+                stack.push(PathBuf::from(entry.path));
+            } else {
+                let rel = Path::new(&entry.path)
+                    .strip_prefix(&root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| entry.name.clone());
+                files.push(WorkspaceEntry {
+                    name: rel,
+                    path: entry.path,
+                    is_dir: false,
+                });
+                if files.len() >= limit {
+                    return Ok(files);
+                }
+            }
+        }
+    }
+
+    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(files)
+}
+
+#[tauri::command]
+pub fn search_workspace_text(
+    root_path: String,
+    query: String,
+    max_results: Option<usize>,
+) -> Result<Vec<WorkspaceSearchHit>, String> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = max_results.unwrap_or(200).clamp(1, 1000);
+    let files = list_workspace_files_recursive(root_path, Some(2000))?;
+    let mut hits: Vec<WorkspaceSearchHit> = Vec::new();
+
+    for file in files {
+        if let Ok(meta) = fs::metadata(&file.path) {
+            if meta.len() > 2 * 1024 * 1024 {
+                continue;
+            }
+        }
+        let Ok(bytes) = fs::read(&file.path) else {
+            continue;
+        };
+        let (text, _, _) = decode_markdown_bytes(&bytes);
+        for (idx, line_str) in text.lines().enumerate() {
+            if line_str.to_lowercase().contains(&needle) {
+                let trimmed = line_str.trim();
+                let snippet: String = trimmed.chars().take(120).collect();
+                hits.push(WorkspaceSearchHit {
+                    path: file.path.clone(),
+                    rel_path: file.name.clone(),
+                    line: (idx + 1) as u32,
+                    snippet,
+                });
+                if hits.len() >= limit {
+                    return Ok(hits);
+                }
+            }
+        }
+    }
+
+    Ok(hits)
 }
 
 pub fn sanitize_image_filename(name: &str) -> String {
@@ -589,6 +686,19 @@ mod tests {
         .unwrap();
         assert_eq!(copied, "assets/skip.png");
         assert!(dir.join("assets").join("skip.png").exists());
+
+        fs::write(dir.join("sub").join("nested.md"), "Line one\nFind Me Here\nLine three").unwrap();
+        let rec_files =
+            list_workspace_files_recursive(dir.to_string_lossy().into_owned(), None).unwrap();
+        let rels: Vec<&str> = rec_files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(rels, vec!["a.txt", "b.md", "sub/nested.md"]);
+
+        let hits =
+            search_workspace_text(dir.to_string_lossy().into_owned(), "find me".into(), None)
+                .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rel_path, "sub/nested.md");
+        assert_eq!(hits[0].line, 2);
 
         let _ = fs::remove_dir_all(&dir);
     }

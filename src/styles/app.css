@@ -1085,10 +1085,22 @@ html[data-theme="dark"] .icon-btn.active {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   padding: 8px 12px;
   border-radius: 4px;
   cursor: pointer;
   font-size: 13px;
+}
+
+.palette-list li > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-list li.palette-empty {
+  color: var(--text-muted);
+  cursor: default;
 }
 
 .palette-list li:hover,
@@ -1100,6 +1112,11 @@ html[data-theme="dark"] .icon-btn.active {
   color: var(--text-muted);
   font-size: 11px;
   font-family: Consolas, monospace;
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .modal-header {

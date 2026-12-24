@@ -1,7 +1,7 @@
 ---
 title: LiteMark 功能指南与语法测试
 author: LiteMark
-version: 0.1.0
+version: 0.3.0
 ---
 
 # LiteMark — 轻量级 Windows Markdown 编辑器

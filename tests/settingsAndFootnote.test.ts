@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { PreviewRenderer } from "../src/preview/previewRenderer";
 import {
+  SHORTCUT_ACTIONS,
+  buildDefaultShortcuts,
   matchesKeyboardShortcut,
   shortcutFromKeyboardEvent,
   toCodeMirrorKey,
@@ -22,6 +24,17 @@ describe("settingsStore shortcuts", () => {
     expect(shortcutFromKeyboardEvent(evt)).toBe("Ctrl+Shift+H");
     expect(matchesKeyboardShortcut(evt, "Ctrl+Shift+H")).toBe(true);
     expect(matchesKeyboardShortcut(evt, "Ctrl+H")).toBe(false);
+  });
+
+  it("keeps all default shortcuts unique and includes sidebar/quick-open/search bindings", () => {
+    const defaults = buildDefaultShortcuts();
+    const values = Object.values(defaults).map((v) => v.toUpperCase());
+    expect(new Set(values).size).toBe(values.length);
+    expect(defaults["view:sidebar"]).toBe("Ctrl+Shift+B");
+    expect(defaults["view:toc"]).toBe("Ctrl+Shift+O");
+    expect(defaults["app:quick-open"]).toBe("Ctrl+P");
+    expect(defaults["edit:find-in-workspace"]).toBe("Ctrl+Shift+F");
+    expect(SHORTCUT_ACTIONS.some((a) => a.id === "view:sidebar" && a.scope === "global")).toBe(true);
   });
 });
 

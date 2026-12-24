@@ -10,9 +10,10 @@ use tauri::{Emitter, LogicalSize, Manager, Size, WindowEvent};
 use cli::{parse_cli_args, print_to_parent_console, CliLaunchAction, CLI_HELP_TEXT};
 use commands::export::{export_html, export_pdf, export_png};
 use commands::file_ops::{
-    clear_draft, ensure_lm_executable, list_workspace_entries, load_drafts, read_markdown_file,
-    rename_markdown_file, save_draft, save_image_asset, save_image_from_path,
-    unwatch_markdown_file, watch_markdown_file, write_markdown_file,
+    clear_draft, ensure_lm_executable, list_workspace_entries, list_workspace_files_recursive,
+    load_drafts, read_markdown_file, rename_markdown_file, save_draft, save_image_asset,
+    save_image_from_path, search_workspace_text, unwatch_markdown_file, watch_markdown_file,
+    write_markdown_file,
 };
 use watcher::FileWatcherManager;
 use window_state::{
@@ -203,6 +204,8 @@ pub fn run() {
             save_image_asset,
             save_image_from_path,
             list_workspace_entries,
+            list_workspace_files_recursive,
+            search_workspace_text,
             save_draft,
             load_drafts,
             clear_draft,

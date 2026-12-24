@@ -174,6 +174,10 @@ const zhCN = {
 
   // Modals: Palette, Recent, Export, Settings, Dialogs
   "palette.placeholder": "输入命令名称或快捷键搜索 (如：高亮、表格、导出 PDF)...",
+  "palette.quickOpenPlaceholder": "输入文件名快速打开（标签页 / 工作区 / 最近文件）...",
+  "palette.searchPlaceholder": "输入关键字搜索工作区与已打开文档...",
+  "palette.searchTypeHint": "输入关键词以搜索匹配行",
+  "palette.noMatches": "未找到匹配结果",
   "recent.title": "最近打开的文件",
   "recent.empty": "暂无最近打开的文件",
   "export.title": "导出设置",
@@ -340,8 +344,10 @@ const zhCN = {
   "cmd.edit:undo": "撤销 (Ctrl+Z)",
   "cmd.edit:redo": "重做 (Ctrl+Y)",
   "cmd.edit:find": "查找与替换 (Ctrl+F)",
+  "cmd.edit:find-in-workspace": "在工作区 / 标签页中搜索",
   "cmd.edit:indent": "增加缩进",
   "cmd.edit:outdent": "减少缩进",
+  "cmd.app:quick-open": "快速打开文件",
   "cmd.app:palette": "打开命令面板",
   "cmd.app:settings": "打开设置（快捷键与默认行为）",
   "cmd.export:html": "导出为单文件 HTML...",
@@ -589,6 +595,10 @@ const enUS: Record<I18nKey, string> = {
 
   // Modals: Palette, Recent, Export, Settings, Dialogs
   "palette.placeholder": "Search commands or shortcuts (e.g. highlight, table, export PDF)...",
+  "palette.quickOpenPlaceholder": "Quick open file (tabs / workspace / recent)...",
+  "palette.searchPlaceholder": "Search text across workspace & open tabs...",
+  "palette.searchTypeHint": "Type a keyword to search lines",
+  "palette.noMatches": "No matching results",
   "recent.title": "Recent Files",
   "recent.empty": "No recent files",
   "export.title": "Export Settings",
@@ -755,8 +765,10 @@ const enUS: Record<I18nKey, string> = {
   "cmd.edit:undo": "Undo (Ctrl+Z)",
   "cmd.edit:redo": "Redo (Ctrl+Y)",
   "cmd.edit:find": "Find & Replace (Ctrl+F)",
+  "cmd.edit:find-in-workspace": "Find in Workspace / Tabs",
   "cmd.edit:indent": "Increase Indent",
   "cmd.edit:outdent": "Decrease Indent",
+  "cmd.app:quick-open": "Quick Open File",
   "cmd.app:palette": "Open Command Palette",
   "cmd.app:settings": "Open Settings (Shortcuts & Defaults)",
   "cmd.export:html": "Export Standalone HTML...",
