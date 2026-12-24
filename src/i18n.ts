@@ -97,8 +97,17 @@ const zhCN = {
   "toolbar.viewEditor": "纯源码编辑模式",
   "toolbar.viewSplit": "左右分栏对比模式",
   "toolbar.viewPreview": "纯预览阅读模式",
+  "toolbar.sidebarToggle": "展开 / 折叠文件工作区",
   "toolbar.tocToggle": "展开 / 折叠章节导航",
   "toolbar.palette": "命令面板 (Ctrl+Shift+P)",
+  "ws.title": "工作区",
+  "ws.newFile": "在工作区新建 Markdown 文件",
+  "ws.openFolder": "打开文件夹...",
+  "ws.collapse": "收起文件工作区",
+  "ws.filterPlaceholder": "过滤文件...",
+  "ws.newPlaceholder": "输入文件名（默认 .md）后回车",
+  "ws.emptyPrompt": "打开一个文件夹以浏览其中的 Markdown 文档",
+  "ws.emptyMatch": "没有匹配的文件",
 
   // External Banner & Workspace & Compare & TOC
   "external.modified": "“{title}” 已在外部被修改，是否重新加载？",
@@ -323,6 +332,7 @@ const zhCN = {
   // Shortcut & Command Palette Labels
   "cmd.file:new": "新建空白标签页",
   "cmd.file:open": "打开 Markdown 文件...",
+  "cmd.file:open-folder": "打开文件夹作为工作区...",
   "cmd.file:save": "保存当前文件",
   "cmd.file:save-as": "另存为...",
   "cmd.file:close": "关闭当前标签页",
@@ -399,6 +409,7 @@ const zhCN = {
   "cmd.view:split": "视图：切换双栏对比模式",
   "cmd.view:preview": "视图：切换纯预览模式",
   "cmd.view:compare": "视图：开启 / 关闭双文件分屏对比",
+  "cmd.view:sidebar": "视图：展开 / 折叠左侧文件工作区",
   "cmd.view:toc": "视图：展开 / 折叠章节导航",
   "cmd.view:theme": "外观：切换浅色/深色主题",
 } as const;
@@ -501,8 +512,17 @@ const enUS: Record<I18nKey, string> = {
   "toolbar.viewEditor": "Source Editor Only",
   "toolbar.viewSplit": "Split View",
   "toolbar.viewPreview": "Preview Only",
+  "toolbar.sidebarToggle": "Toggle Workspace Folder",
   "toolbar.tocToggle": "Toggle Outline",
   "toolbar.palette": "Command Palette (Ctrl+Shift+P)",
+  "ws.title": "Workspace",
+  "ws.newFile": "New Markdown File in Workspace",
+  "ws.openFolder": "Open Folder...",
+  "ws.collapse": "Collapse Workspace",
+  "ws.filterPlaceholder": "Filter files...",
+  "ws.newPlaceholder": "File name (.md) and press Enter",
+  "ws.emptyPrompt": "Open a folder to browse Markdown files",
+  "ws.emptyMatch": "No matching files",
 
   // External Banner & Workspace & Compare & TOC
   "external.modified": "\"{title}\" was modified externally. Reload?",
@@ -727,6 +747,7 @@ const enUS: Record<I18nKey, string> = {
   // Shortcut & Command Palette Labels
   "cmd.file:new": "New Untitled Tab",
   "cmd.file:open": "Open Markdown File...",
+  "cmd.file:open-folder": "Open Workspace Folder...",
   "cmd.file:save": "Save Current File",
   "cmd.file:save-as": "Save As...",
   "cmd.file:close": "Close Current Tab",
@@ -803,6 +824,7 @@ const enUS: Record<I18nKey, string> = {
   "cmd.view:split": "View: Split View",
   "cmd.view:preview": "View: Preview Only",
   "cmd.view:compare": "View: Toggle Compare Mode",
+  "cmd.view:sidebar": "View: Toggle Left Workspace Sidebar",
   "cmd.view:toc": "View: Toggle Outline",
   "cmd.view:theme": "Theme: Toggle Light / Dark",
 };

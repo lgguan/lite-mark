@@ -245,6 +245,21 @@
 
       <!-- Main Split Workspace -->
       <main id="workspace" class="workspace view-wysiwyg">
+        <aside id="folder-sidebar" class="folder-sidebar hidden" aria-label="文件夹工作区">
+          <div class="toc-header">
+            <span id="ws-folder-name" class="ws-folder-name" data-i18n="ws.title">工作区</span>
+            <div class="ws-header-actions">
+              <button id="btn-ws-new" class="icon-btn" title="在工作区新建 Markdown 文件" data-i18n-tooltip="ws.newFile">+</button>
+              <button id="btn-ws-open" class="icon-btn" title="打开文件夹..." data-i18n-tooltip="ws.openFolder">📂</button>
+              <button id="btn-ws-collapse" class="icon-btn" title="收起文件工作区" data-i18n-tooltip="ws.collapse">✕</button>
+            </div>
+          </div>
+          <div class="ws-filter-wrap">
+            <input id="ws-filter" type="text" placeholder="过滤文件..." data-i18n-placeholder="ws.filterPlaceholder" />
+          </div>
+          <div id="ws-tree" class="toc-list"></div>
+        </aside>
+
         <div id="primary-pane-wrap" class="primary-pane-wrap">
           <div id="compare-left-bar" class="compare-bar hidden">
             <select id="compare-left-select" class="compare-select" title="选择左侧文件" data-i18n-tooltip="compare.leftSelect"></select>
@@ -310,6 +325,12 @@
       <!-- Status Bar -->
       <footer id="status-bar" class="status-bar">
         <div class="status-left">
+          <button id="btn-sidebar-toggle" class="status-icon-btn" title="展开 / 折叠文件工作区" data-i18n-tooltip="toolbar.sidebarToggle" aria-label="展开 / 折叠文件工作区">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/>
+              <rect x="2" y="3" width="4" height="10" fill="currentColor" stroke="none" opacity="0.72"/>
+            </svg>
+          </button>
           <span id="status-path" class="status-path" data-i18n="status.untitled">未命名草稿</span>
         </div>
         <div class="status-right">

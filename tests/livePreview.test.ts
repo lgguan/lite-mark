@@ -2,7 +2,7 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { describe, expect, it, vi } from "vitest";
-import { EditorManager } from "../src/editor/editorManager";
+import { EditorManager, matchLineStartSlash } from "../src/editor/editorManager";
 import { applyFormatToInputElement } from "../src/editor/markdownCommands";
 import {
   createLivePreviewExtension,
@@ -15,6 +15,7 @@ import {
   selectionOverlapsLines,
   selectionOverlapsRange,
 } from "../src/editor/livePreview";
+import { COMMAND_LIST, getSlashCommands } from "../src/ui/commandPalette";
 import { extractTocHeadings } from "../src/preview/markdownEngine";
 import { resolveMarkdownImageSrc } from "../src/preview/previewRenderer";
 import { defaultSettings, loadUserSettings } from "../src/state/settingsStore";
@@ -358,6 +359,110 @@ describe("livePreview helpers", () => {
     expect(host.querySelector(".cm-lp-table-editor")).not.toBeNull();
 
     view.destroy();
+    host.remove();
+  });
+
+  it("renders [TOC] and <details> blocks in wysiwyg and opens slash menu only at line start", () => {
+    const doc = [
+      "Intro",
+      "",
+      "[TOC]",
+      "",
+      "# Section One",
+      "",
+      "<details>",
+      "<summary>More</summary>",
+      "",
+      "Body text",
+      "</details>",
+    ].join("\n");
+
+    const state = createTestEditorState(doc, 0);
+    const blocks = findMultiLineBlocks(state);
+    expect(blocks.some((b) => b.kind === "toc")).toBe(true);
+    expect(blocks.some((b) => b.kind === "details")).toBe(true);
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          markdown({ base: markdownLanguage }),
+          createLivePreviewExtension({
+            getDocPath: () => null,
+            getTheme: () => "light",
+            onToggleTaskAtLine: vi.fn(),
+            onOpenLink: vi.fn(),
+            onOpenImageLightbox: vi.fn(),
+          }),
+        ],
+      }),
+    });
+
+    expect(host.querySelector(".cm-lp-toc-block")).not.toBeNull();
+    expect(host.querySelector(".cm-lp-details-block")).not.toBeNull();
+
+    // Cursor moving within intro paragraph preserves rendered blocks
+    view.dispatch({ selection: EditorSelection.cursor(2) });
+    expect(host.querySelector(".cm-lp-toc-block")).not.toBeNull();
+
+    // Line-start slash matcher triggers only at line start
+    expect(matchLineStartSlash("/tab", 4)).toEqual({ slashStart: 0, query: "tab" });
+    expect(matchLineStartSlash("  /h2", 5)).toEqual({ slashStart: 2, query: "h2" });
+    expect(matchLineStartSlash("a/b", 3)).toBeNull();
+    expect(getSlashCommands("table").some((c) => c.id === "table:insert")).toBe(true);
+    expect(COMMAND_LIST.some((c) => c.id === "fmt:h6")).toBe(true);
+
+    view.destroy();
+    host.remove();
+  });
+
+  it("ensures full wysiwyg decorations render even on long documents and after livePreview state swaps", () => {
+    const filler = Array.from({ length: 240 }, (_, i) => `Paragraph line ${i} with **bold**`).join(
+      "\n\n"
+    );
+    const doc = `${filler}\n\n## Tail Heading\n\n| A | B |\n| --- | --- |\n| 1 | 2 |`;
+
+    const state = createTestEditorState(doc, 0);
+    const blocks = findMultiLineBlocks(state);
+    expect(blocks.some((b) => b.kind === "table")).toBe(true);
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const mgr = new EditorManager(
+      host,
+      "Initial",
+      { theme: "light", fontSize: 15, lineWrapping: true, shortcuts: {}, livePreview: true },
+      {
+        onDocChanged: () => {},
+        onCursorChanged: () => {},
+        onPasteImage: () => {},
+        onFloatingToolbarRequest: () => {},
+      }
+    );
+
+    const liveTabState = mgr.createState("Header\n\n**kept bold**", {
+      theme: "light",
+      fontSize: 15,
+      lineWrapping: true,
+      shortcuts: {},
+      livePreview: true,
+      docPath: null,
+    });
+    mgr.swapState(liveTabState, {
+      theme: "light",
+      fontSize: 15,
+      lineWrapping: true,
+      shortcuts: {},
+      livePreview: true,
+      docPath: null,
+    });
+
+    expect(host.querySelector(".cm-lp-strong")?.textContent).toBe("kept bold");
+    mgr.view.destroy();
     host.remove();
   });
 });

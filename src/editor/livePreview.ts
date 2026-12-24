@@ -1,4 +1,4 @@
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorSelection, Extension, Range, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
@@ -11,7 +11,11 @@ import {
 import katex from "katex";
 import emojiDefs from "markdown-it-emoji/lib/data/full.mjs";
 import { t } from "../i18n";
-import { renderMarkdownToSafeHtml } from "../preview/markdownEngine";
+import {
+  ExtractedTocHeading,
+  extractTocHeadings,
+  renderMarkdownToSafeHtml,
+} from "../preview/markdownEngine";
 import { renderMermaidCached, resolveMarkdownImageSrc } from "../preview/previewRenderer";
 import {
   ParsedTable,
@@ -35,7 +39,7 @@ export interface LivePreviewDeps {
 export interface MultiLineBlockCandidate {
   from: number;
   to: number;
-  kind: "frontmatter" | "mermaid" | "math" | "table" | "alert" | "code";
+  kind: "frontmatter" | "mermaid" | "math" | "table" | "alert" | "code" | "details" | "toc";
   raw: string;
 }
 
@@ -163,7 +167,7 @@ export function findMultiLineBlocks(state: EditorView["state"]): MultiLineBlockC
   }
 
   // 3. Syntax tree blocks: FencedCode (mermaid / math), Table, GitHub Alerts
-  const tree = syntaxTree(state);
+  const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   tree.iterate({
     enter(node) {
       if (isInsideSpans(occupied, node.from, node.to)) return false;
@@ -232,6 +236,28 @@ export function findMultiLineBlocks(state: EditorView["state"]): MultiLineBlockC
       return true;
     },
   });
+
+  // 4. <details>...</details> collapsible HTML blocks (outside code/frontmatter)
+  const detailsRegex = /^[ \t]*<details(?:\s[^>]*)?>[\s\S]*?<\/details>[ \t]*(?=\r?\n|$)/gm;
+  while ((m = detailsRegex.exec(text)) !== null) {
+    pushCandidate({
+      from: m.index,
+      to: m.index + m[0].length,
+      kind: "details",
+      raw: m[0],
+    });
+  }
+
+  // 5. Dynamic [TOC] markers
+  const tocRegex = /^[ \t]*\[\[?toc\]\]?[ \t]*$/gim;
+  while ((m = tocRegex.exec(text)) !== null) {
+    pushCandidate({
+      from: m.index,
+      to: m.index + m[0].length,
+      kind: "toc",
+      raw: m[0],
+    });
+  }
 
   candidates.sort((a, b) => a.from - b.from);
   return candidates;
@@ -1177,14 +1203,108 @@ class ImageWidget extends WidgetType {
   }
 }
 
-function buildBlockDecorations(
+class TocBlockWidget extends WidgetType {
+  private signature: string;
+
+  constructor(private headings: ExtractedTocHeading[]) {
+    super();
+    this.signature = headings.map((h) => `${h.level}:${h.id}:${h.line}:${h.text}`).join("|");
+  }
+
+  eq(other: TocBlockWidget): boolean {
+    return other.signature === this.signature;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const nav = document.createElement("nav");
+    nav.className = "cm-lp-widget lm-toc cm-lp-toc-block";
+
+    const title = document.createElement("div");
+    title.className = "lm-toc-title";
+    title.textContent = t("toc.blockTitle");
+    nav.appendChild(title);
+
+    if (this.headings.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "lm-toc-empty";
+      empty.textContent = t("toc.blockEmpty");
+      nav.appendChild(empty);
+    } else {
+      const ul = document.createElement("ul");
+      const minLevel = Math.min(...this.headings.map((h) => h.level));
+      for (const h of this.headings) {
+        const li = document.createElement("li");
+        li.style.marginLeft = `${(h.level - minLevel) * 16}px`;
+        const a = document.createElement("a");
+        a.href = `#${h.id}`;
+        a.textContent = h.text;
+        a.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const lineNum = Math.max(1, Math.min(h.line, view.state.doc.lines));
+          const lineObj = view.state.doc.line(lineNum);
+          view.dispatch({
+            selection: EditorSelection.cursor(lineObj.from),
+            effects: EditorView.scrollIntoView(lineObj.from, { y: "start", yMargin: 40 }),
+          });
+          view.focus();
+        });
+        li.appendChild(a);
+        ul.appendChild(li);
+      }
+      nav.appendChild(ul);
+    }
+
+    nav.addEventListener("mousedown", (e) => {
+      if ((e.target as HTMLElement | null)?.closest("a")) return;
+      e.preventDefault();
+      const pos = Math.min(view.posAtDOM(nav), view.state.doc.length);
+      view.dispatch({ selection: EditorSelection.cursor(pos) });
+      view.focus();
+    });
+    return nav;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+interface BlockCacheState {
+  blocks: MultiLineBlockCandidate[];
+  mask: string;
+  decorations: DecorationSet;
+}
+
+function computeBlockMask(
   state: EditorView["state"],
-  deps: LivePreviewDeps
+  blocks: MultiLineBlockCandidate[],
+  rawTableRange: { from: number; to: number } | null
+): string {
+  return blocks
+    .map((blk) => {
+      if (blk.kind === "table") {
+        const showRaw =
+          rawTableRange !== null &&
+          rangesOverlap(rawTableRange.from, rawTableRange.to, blk.from, blk.to) &&
+          selectionOverlapsLines(state.selection, state.doc, blk.from, blk.to);
+        return `T:${blk.from}:${blk.to}:${showRaw ? 1 : 0}`;
+      }
+      const hidden = selectionOverlapsLines(state.selection, state.doc, blk.from, blk.to);
+      return `${blk.kind[0]}:${blk.from}:${blk.to}:${hidden ? 1 : 0}`;
+    })
+    .join(",");
+}
+
+function buildBlockDecorationsFromBlocks(
+  state: EditorView["state"],
+  blocks: MultiLineBlockCandidate[],
+  deps: LivePreviewDeps,
+  rawTableRange: { from: number; to: number } | null
 ): DecorationSet {
-  const blocks = findMultiLineBlocks(state);
   const decos: Range<Decoration>[] = [];
   const theme = deps.getTheme();
-  const rawTableRange = state.field(rawSourceTablePosField, false) ?? null;
+  let cachedHeadings: ExtractedTocHeading[] | null = null;
 
   for (const blk of blocks) {
     if (blk.kind === "table") {
@@ -1216,6 +1336,11 @@ function buildBlockDecorations(
       widget = new HtmlBlockWidget(blk.raw, "cm-lp-frontmatter-block", false);
     } else if (blk.kind === "code") {
       widget = new HtmlBlockWidget(blk.raw, "cm-lp-code-block");
+    } else if (blk.kind === "details") {
+      widget = new HtmlBlockWidget(blk.raw, "cm-lp-details-block");
+    } else if (blk.kind === "toc") {
+      cachedHeadings ??= extractTocHeadings(state.doc.toString());
+      widget = new TocBlockWidget(cachedHeadings);
     } else {
       widget = new HtmlBlockWidget(blk.raw, "cm-lp-alert-block");
     }
@@ -1224,6 +1349,16 @@ function buildBlockDecorations(
   }
 
   return Decoration.set(decos, true);
+}
+
+function buildBlockCache(state: EditorView["state"], deps: LivePreviewDeps): BlockCacheState {
+  const blocks = findMultiLineBlocks(state);
+  const rawTableRange = state.field(rawSourceTablePosField, false) ?? null;
+  return {
+    blocks,
+    mask: computeBlockMask(state, blocks, rawTableRange),
+    decorations: buildBlockDecorationsFromBlocks(state, blocks, deps, rawTableRange),
+  };
 }
 
 function buildViewportInlineDecorations(
@@ -1251,7 +1386,8 @@ function buildViewportInlineDecorations(
     decos.push(deco.range(from, to));
   };
 
-  const tree = syntaxTree(state);
+  const maxVisibleEnd = view.visibleRanges.reduce((max, r) => Math.max(max, r.to), 0);
+  const tree = ensureSyntaxTree(state, maxVisibleEnd, 50) ?? syntaxTree(state);
 
   for (const { from: vFrom, to: vTo } of view.visibleRanges) {
     // 1. Collect FencedCode line styling + Lezer syntax tree decorations
@@ -1485,26 +1621,43 @@ function buildViewportInlineDecorations(
  * Create the CodeMirror 6 Live Preview extension bundle for LiteMark's WYSIWYG mode.
  */
 export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
-  const blockField = StateField.define<DecorationSet>({
+  const blockField = StateField.define<BlockCacheState>({
     create(state) {
-      return buildBlockDecorations(state, deps);
+      return buildBlockCache(state, deps);
     },
     update(prev, tr) {
       if (tr.isUserEvent("input.type.compose")) {
-        return prev.map(tr.changes);
+        return {
+          blocks: prev.blocks.map((b) => ({
+            ...b,
+            from: tr.changes.mapPos(b.from, 1),
+            to: tr.changes.mapPos(b.to, -1),
+          })),
+          mask: prev.mask,
+          decorations: prev.decorations.map(tr.changes),
+        };
       }
-      if (
-        tr.docChanged ||
-        tr.selection ||
-        tr.effects.some(
-          (e) => e.is(refreshLivePreviewEffect) || e.is(toggleTableRawSourceEffect)
-        )
-      ) {
-        return buildBlockDecorations(tr.state, deps);
+      const hasRefresh = tr.effects.some((e) => e.is(refreshLivePreviewEffect));
+      const treeChanged = syntaxTree(tr.startState) !== syntaxTree(tr.state);
+      if (tr.docChanged || hasRefresh || treeChanged) {
+        return buildBlockCache(tr.state, deps);
+      }
+      const hasRawToggle = tr.effects.some((e) => e.is(toggleTableRawSourceEffect));
+      if (tr.selection || hasRawToggle) {
+        const rawTableRange = tr.state.field(rawSourceTablePosField, false) ?? null;
+        const nextMask = computeBlockMask(tr.state, prev.blocks, rawTableRange);
+        if (nextMask === prev.mask) {
+          return prev;
+        }
+        return {
+          blocks: prev.blocks,
+          mask: nextMask,
+          decorations: buildBlockDecorationsFromBlocks(tr.state, prev.blocks, deps, rawTableRange),
+        };
       }
       return prev;
     },
-    provide: (f) => EditorView.decorations.from(f),
+    provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
   });
 
   const inlinePlugin = ViewPlugin.fromClass(
@@ -1512,7 +1665,11 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
       decorations: DecorationSet;
       private wasComposing = false;
       constructor(view: EditorView) {
-        this.decorations = buildViewportInlineDecorations(view, view.state.field(blockField), deps);
+        this.decorations = buildViewportInlineDecorations(
+          view,
+          view.state.field(blockField).decorations,
+          deps
+        );
       }
       update(update: ViewUpdate) {
         if (update.view.composing) {
@@ -1527,6 +1684,8 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
           update.docChanged ||
           update.selectionSet ||
           update.viewportChanged ||
+          update.geometryChanged ||
+          syntaxTree(update.startState) !== syntaxTree(update.state) ||
           update.transactions.some((tr) =>
             tr.effects.some((e) => e.is(refreshLivePreviewEffect))
           )
@@ -1534,7 +1693,7 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
           this.wasComposing = false;
           this.decorations = buildViewportInlineDecorations(
             update.view,
-            update.state.field(blockField),
+            update.state.field(blockField).decorations,
             deps
           );
         }

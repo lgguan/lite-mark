@@ -39,6 +39,14 @@ pub struct CliSetupResult {
     pub added_to_path: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
 /// Resolve app data directory with portable-mode priority (no admin rights ever needed).
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
@@ -254,22 +262,13 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn save_image_asset(
+fn save_image_bytes(
     doc_path: Option<String>,
-    suggested_name: Option<String>,
-    base64_data: String,
+    suggested_name: Option<&str>,
+    bytes: &[u8],
     assets_dir: Option<String>,
 ) -> Result<String, String> {
-    let raw_b64 = base64_data
-        .split_once(",")
-        .map(|(_, data)| data)
-        .unwrap_or(base64_data.as_str());
-    let bytes = STANDARD
-        .decode(raw_b64.trim())
-        .map_err(|e| format!("图片 Base64 解码失败: {e}"))?;
-
-    let sanitized = sanitize_image_filename(suggested_name.as_deref().unwrap_or("image.png"));
+    let sanitized = sanitize_image_filename(suggested_name.unwrap_or("image.png"));
     let folder_name = assets_dir
         .as_deref()
         .map(str::trim)
@@ -299,6 +298,82 @@ pub fn save_image_asset(
     } else {
         Ok(final_path.to_string_lossy().into_owned())
     }
+}
+
+#[tauri::command]
+pub fn save_image_asset(
+    doc_path: Option<String>,
+    suggested_name: Option<String>,
+    base64_data: String,
+    assets_dir: Option<String>,
+) -> Result<String, String> {
+    let raw_b64 = base64_data
+        .split_once(",")
+        .map(|(_, data)| data)
+        .unwrap_or(base64_data.as_str());
+    let bytes = STANDARD
+        .decode(raw_b64.trim())
+        .map_err(|e| format!("图片 Base64 解码失败: {e}"))?;
+    save_image_bytes(doc_path, suggested_name.as_deref(), &bytes, assets_dir)
+}
+
+#[tauri::command]
+pub fn save_image_from_path(
+    doc_path: Option<String>,
+    source_path: String,
+    assets_dir: Option<String>,
+) -> Result<String, String> {
+    let src = Path::new(&source_path);
+    let bytes = fs::read(src).map_err(|e| format!("读取图片失败 {source_path}: {e}"))?;
+    let suggested = src.file_name().and_then(|n| n.to_str());
+    save_image_bytes(doc_path, suggested, &bytes, assets_dir)
+}
+
+#[tauri::command]
+pub fn list_workspace_entries(dir_path: String) -> Result<Vec<WorkspaceEntry>, String> {
+    let dir = PathBuf::from(&dir_path);
+    if !dir.is_dir() {
+        return Err(format!("目录不存在: {dir_path}"));
+    }
+
+    let read_dir = fs::read_dir(&dir).map_err(|e| format!("读取目录失败 {dir_path}: {e}"))?;
+    let mut entries: Vec<WorkspaceEntry> = Vec::new();
+    for item in read_dir.flatten() {
+        let path = item.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let is_dir = path.is_dir();
+        if is_dir {
+            if matches!(name.as_str(), "node_modules" | "target" | "dist") {
+                continue;
+            }
+        } else {
+            let ext_ok = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| matches!(s.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdown" | "txt"))
+                .unwrap_or(false);
+            if !ext_ok {
+                continue;
+            }
+        }
+        entries.push(WorkspaceEntry {
+            name,
+            path: path.to_string_lossy().into_owned(),
+            is_dir,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    Ok(entries)
 }
 
 pub fn sanitize_image_filename(name: &str) -> String {
@@ -486,6 +561,34 @@ mod tests {
         std::env::set_current_dir(prev).unwrap();
         assert!(res.is_ok());
         assert_eq!(fs::read(dir.join("bare.md")).unwrap(), b"hello");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lists_workspace_entries_and_copies_dropped_image() {
+        let dir = std::env::temp_dir().join("litemark_test_ws");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::create_dir_all(dir.join("node_modules")).unwrap();
+        fs::write(dir.join("b.md"), "# B").unwrap();
+        fs::write(dir.join("a.txt"), "A").unwrap();
+        fs::write(dir.join("skip.png"), "PNG").unwrap();
+
+        let entries = list_workspace_entries(dir.to_string_lossy().into_owned()).unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["sub", "a.txt", "b.md"]);
+
+        let doc = dir.join("b.md");
+        let copied = save_image_from_path(
+            Some(doc.to_string_lossy().into_owned()),
+            dir.join("skip.png").to_string_lossy().into_owned(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(copied, "assets/skip.png");
+        assert!(dir.join("assets").join("skip.png").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

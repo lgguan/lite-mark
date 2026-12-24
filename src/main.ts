@@ -75,8 +75,16 @@ interface CliFileTarget {
 
 interface CliLaunchAction {
   files: CliFileTarget[];
+  workspaceDir?: string | null;
+  diffMode?: boolean;
   newTab: boolean;
   previewOnly: boolean;
+}
+
+interface WorkspaceEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
 }
 
 interface FileReadResult {
@@ -145,6 +153,13 @@ class LiteMarkApp {
   private currentHeadings: TocHeadingItem[] = [];
   private collapsedHeadingIndexes = new Set<number>();
 
+  private workspaceDir: string | null = localStorage.getItem("litemark:workspaceDir");
+  private workspaceOpen: boolean = localStorage.getItem("litemark:workspaceOpen") === "1";
+  private expandedDirs = new Set<string>();
+  private dirCache = new Map<string, WorkspaceEntry[]>();
+  private wsFilterQuery = "";
+  private wsCreatingNew = false;
+
   private themeMdStyleEl!: HTMLStyleElement;
   private themeHljsStyleEl!: HTMLStyleElement;
   private cursorPos = { line: 1, col: 1 };
@@ -170,6 +185,12 @@ class LiteMarkApp {
   private elComparePreviewContent = document.getElementById("compare-preview-content")!;
   private elBtnCompareMode = document.getElementById("btn-compare-mode")!;
   private elChkCompareSync = document.getElementById("chk-compare-sync") as HTMLInputElement;
+
+  private elFolderSidebar = document.getElementById("folder-sidebar")!;
+  private elWsFolderName = document.getElementById("ws-folder-name")!;
+  private elWsFilter = document.getElementById("ws-filter") as HTMLInputElement;
+  private elWsTree = document.getElementById("ws-tree")!;
+  private elBtnSidebarToggle = document.getElementById("btn-sidebar-toggle")!;
 
   private elTocSidebar = document.getElementById("toc-sidebar")!;
   private elTocList = document.getElementById("toc-list")!;
@@ -291,6 +312,9 @@ class LiteMarkApp {
         this.elLightboxImg.src = src;
         this.elLightbox.classList.remove("hidden");
       },
+      onExecuteCommand: (cmdId) => {
+        void this.executeCommand(cmdId);
+      },
     });
 
     this.preview = new PreviewRenderer(this.elPreviewContent, {
@@ -376,6 +400,12 @@ class LiteMarkApp {
     });
 
     this.applySettingsToRuntime();
+    this.applyWorkspaceSidebarVisibility();
+    if (this.workspaceOpen && this.workspaceDir) {
+      void this.openWorkspaceFolder(this.workspaceDir, true);
+    } else {
+      this.renderWorkspaceTree();
+    }
     this.bindUiEvents();
     await this.bindTauriListeners();
     await this.restoreSessionAndLaunchArgs();
@@ -738,6 +768,7 @@ class LiteMarkApp {
     }
 
     this.renderTabBar();
+    this.renderWorkspaceTree();
     this.updateStatusBar(next);
     this.updateWindowTitle();
     this.updateExternalBanner(next);
@@ -879,6 +910,7 @@ class LiteMarkApp {
       this.updateWindowTitle();
       this.updateExternalBanner(tab);
       if (this.compareActive) this.populateCompareSelect();
+      this.refreshWorkspaceForPath(targetPath);
       this.persistSession();
       return true;
     } catch (err) {
@@ -1050,6 +1082,25 @@ class LiteMarkApp {
     }
   }
 
+  private async handleDroppedImage(sourcePath: string): Promise<void> {
+    const active = this.store.getActiveTab();
+    if (!active) return;
+    try {
+      const relOrPath = await invoke<string>("save_image_from_path", {
+        docPath: active.filePath,
+        sourcePath,
+        assetsDir: this.settings.imageAssetsDir,
+      });
+      const alt = extractFileName(sourcePath).replace(/\.[^.]+$/, "") || "image";
+      insertSnippetAtCursor(this.editor.view, `![${alt}](${relOrPath})`);
+    } catch (err) {
+      await message(t("dialog.pasteImgFail", { err: String(err) }), {
+        title: "LiteMark",
+        kind: "error",
+      });
+    }
+  }
+
   private schedulePreviewRender(): void {
     if (this.previewTimer !== null) {
       window.clearTimeout(this.previewTimer);
@@ -1181,7 +1232,7 @@ class LiteMarkApp {
       }
 
       const launch = await invoke<CliLaunchAction | null>("get_initial_launch_action");
-      if (launch && (launch.files.length > 0 || launch.newTab)) {
+      if (launch && (launch.files.length > 0 || launch.newTab || launch.workspaceDir)) {
         this.isRestoringSession = false;
         await this.applyCliLaunchAction(launch);
         return;
@@ -1199,18 +1250,217 @@ class LiteMarkApp {
   }
 
   private async applyCliLaunchAction(action: CliLaunchAction): Promise<void> {
-    if (this.compareActive && action.files.length > 0) {
+    if (action.workspaceDir) {
+      await this.openWorkspaceFolder(action.workspaceDir);
+    }
+    if (this.compareActive && action.files.length > 0 && !action.diffMode) {
       this.toggleCompareMode(false);
     }
+    const opened: TabDoc[] = [];
     for (const target of action.files) {
-      await this.openFilePath(target.path, {
+      const tab = await this.openFilePath(target.path, {
         line: target.line,
         previewOnly: action.previewOnly,
       });
+      if (tab) opened.push(tab);
+    }
+    if (action.diffMode && opened.length >= 2) {
+      this.activateTab(opened[0].id);
+      this.compareRightTabId = opened[1].id;
+      this.toggleCompareMode(true);
     }
     if (action.newTab || this.store.tabs.length === 0) {
       const fresh = this.createTab({});
       this.activateTab(fresh.id);
+    }
+  }
+
+  private applyWorkspaceSidebarVisibility(): void {
+    this.elFolderSidebar.classList.toggle("hidden", !this.workspaceOpen);
+    this.elBtnSidebarToggle.classList.toggle("active", this.workspaceOpen);
+    localStorage.setItem("litemark:workspaceOpen", this.workspaceOpen ? "1" : "0");
+  }
+
+  private async openWorkspaceFolder(dirPath: string, quiet = false): Promise<void> {
+    this.workspaceDir = dirPath;
+    this.workspaceOpen = true;
+    localStorage.setItem("litemark:workspaceDir", dirPath);
+    this.dirCache.clear();
+    this.expandedDirs = new Set([dirPath]);
+    this.elWsFolderName.textContent = extractFileName(dirPath) || dirPath;
+    this.applyWorkspaceSidebarVisibility();
+    try {
+      const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath });
+      this.dirCache.set(dirPath, entries);
+    } catch (err) {
+      if (!quiet) {
+        await message(String(err), { title: "LiteMark", kind: "error" });
+      }
+      this.workspaceDir = null;
+      localStorage.removeItem("litemark:workspaceDir");
+    }
+    this.renderWorkspaceTree();
+  }
+
+  private refreshWorkspaceForPath(filePath: string): void {
+    if (!this.workspaceDir) return;
+    const normRoot = this.workspaceDir.replace(/\\/g, "/").toLowerCase();
+    const normFile = filePath.replace(/\\/g, "/");
+    if (!normFile.toLowerCase().startsWith(normRoot)) return;
+    const lastSlash = Math.max(filePath.lastIndexOf("\\"), filePath.lastIndexOf("/"));
+    const parent = lastSlash > 0 ? filePath.slice(0, lastSlash) : this.workspaceDir;
+    this.dirCache.delete(parent);
+    if (this.expandedDirs.has(parent) || parent.toLowerCase() === this.workspaceDir.toLowerCase()) {
+      void invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath: parent })
+        .then((entries) => {
+          this.dirCache.set(parent, entries);
+          this.renderWorkspaceTree();
+        })
+        .catch(() => {});
+    }
+  }
+
+  private renderWorkspaceTree(): void {
+    this.elWsTree.innerHTML = "";
+    const rootDir = this.workspaceDir;
+    if (!rootDir) {
+      const cta = document.createElement("div");
+      cta.className = "ws-empty-cta";
+      const hint = document.createElement("span");
+      hint.textContent = t("ws.emptyPrompt");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tb-btn tb-accent";
+      btn.textContent = t("ws.openFolder");
+      btn.addEventListener("click", () => void this.executeCommand("file:open-folder"));
+      cta.appendChild(hint);
+      cta.appendChild(btn);
+      this.elWsTree.appendChild(cta);
+      return;
+    }
+
+    this.elWsFolderName.textContent = extractFileName(rootDir) || rootDir;
+
+    if (this.wsCreatingNew) {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "ws-new-input";
+      input.placeholder = t("ws.newPlaceholder");
+      let settled = false;
+      const finishNew = async (confirmCreate: boolean) => {
+        if (settled) return;
+        settled = true;
+        this.wsCreatingNew = false;
+        const rawName = input.value.trim();
+        this.renderWorkspaceTree();
+        if (!confirmCreate || !rawName) return;
+        const safeName = rawName.replace(/[<>:"/\\|?*]/g, "");
+        if (!safeName) return;
+        const finalName = /\.[a-z0-9]+$/i.test(safeName) ? safeName : `${safeName}.md`;
+        const sep = rootDir.includes("\\") ? "\\" : "/";
+        const targetPath = `${rootDir.replace(/[\\/]+$/, "")}${sep}${finalName}`;
+        try {
+          const check = await invoke<FileReadResult>("read_markdown_file", { path: targetPath });
+          if (!check.exists) {
+            await invoke("write_markdown_file", {
+              path: targetPath,
+              content: "",
+              encoding: this.settings.defaultEncoding,
+              lineEnding: this.settings.defaultLineEnding,
+            });
+            this.dirCache.delete(rootDir);
+            const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", {
+              dirPath: rootDir,
+            });
+            this.dirCache.set(rootDir, entries);
+            this.renderWorkspaceTree();
+          }
+          await this.openFilePath(targetPath);
+        } catch (err) {
+          await message(String(err), { title: "LiteMark", kind: "error" });
+        }
+      };
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          void finishNew(true);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          void finishNew(false);
+        }
+      });
+      input.addEventListener("blur", () => void finishNew(false));
+      this.elWsTree.appendChild(input);
+      window.setTimeout(() => input.focus(), 0);
+    }
+
+    const activePath = this.store.getActiveTab()?.filePath?.toLowerCase() ?? null;
+    const filter = this.wsFilterQuery.trim().toLowerCase();
+    let renderedCount = 0;
+
+    const appendEntries = (dirPath: string, depth: number) => {
+      const entries = this.dirCache.get(dirPath) ?? [];
+      for (const entry of entries) {
+        if (entry.isDir) {
+          const expanded = this.expandedDirs.has(entry.path);
+          const subEntries = this.dirCache.get(entry.path) ?? [];
+          const hasFilterMatch =
+            !filter ||
+            entry.name.toLowerCase().includes(filter) ||
+            (expanded && subEntries.some((s) => s.name.toLowerCase().includes(filter)));
+          if (!hasFilterMatch) continue;
+
+          const row = document.createElement("div");
+          row.className = "ws-entry";
+          row.style.paddingLeft = `${8 + depth * 12}px`;
+          row.title = entry.path;
+          row.innerHTML = `<span>${expanded ? "▾" : "▸"}</span><span class="ws-entry-label"></span>`;
+          row.querySelector<HTMLElement>(".ws-entry-label")!.textContent = entry.name;
+          row.addEventListener("click", async () => {
+            if (this.expandedDirs.has(entry.path)) {
+              this.expandedDirs.delete(entry.path);
+            } else {
+              this.expandedDirs.add(entry.path);
+              if (!this.dirCache.has(entry.path)) {
+                try {
+                  const loaded = await invoke<WorkspaceEntry[]>("list_workspace_entries", {
+                    dirPath: entry.path,
+                  });
+                  this.dirCache.set(entry.path, loaded);
+                } catch {
+                  this.dirCache.set(entry.path, []);
+                }
+              }
+            }
+            this.renderWorkspaceTree();
+          });
+          this.elWsTree.appendChild(row);
+          renderedCount++;
+          if (expanded) {
+            appendEntries(entry.path, depth + 1);
+          }
+        } else {
+          if (filter && !entry.name.toLowerCase().includes(filter)) continue;
+          const row = document.createElement("div");
+          const isActive = activePath !== null && entry.path.toLowerCase() === activePath;
+          row.className = "ws-entry" + (isActive ? " active" : "");
+          row.style.paddingLeft = `${16 + depth * 12}px`;
+          row.title = entry.path;
+          row.innerHTML = `<span>📄</span><span class="ws-entry-label"></span>`;
+          row.querySelector<HTMLElement>(".ws-entry-label")!.textContent = entry.name;
+          row.addEventListener("click", () => void this.openFilePath(entry.path));
+          this.elWsTree.appendChild(row);
+          renderedCount++;
+        }
+      }
+    };
+
+    appendEntries(rootDir, 0);
+    if (renderedCount === 0 && !this.wsCreatingNew) {
+      const empty = document.createElement("div");
+      empty.className = "toc-empty";
+      empty.textContent = t("ws.emptyMatch");
+      this.elWsTree.appendChild(empty);
     }
   }
 
@@ -1604,6 +1854,13 @@ class LiteMarkApp {
         }
         break;
       }
+      case "file:open-folder": {
+        const picked = await openDialog({ directory: true, multiple: false });
+        if (typeof picked === "string") {
+          await this.openWorkspaceFolder(picked);
+        }
+        break;
+      }
       case "file:save":
         if (active) await this.saveTab(active, false);
         break;
@@ -1890,6 +2147,13 @@ class LiteMarkApp {
       case "view:compare":
         this.toggleCompareMode();
         break;
+      case "view:sidebar":
+        this.workspaceOpen = !this.workspaceOpen;
+        this.applyWorkspaceSidebarVisibility();
+        if (this.workspaceOpen && this.workspaceDir && !this.dirCache.has(this.workspaceDir)) {
+          void this.openWorkspaceFolder(this.workspaceDir, true);
+        }
+        break;
       case "view:toc":
         this.settings.showTocOutline = !this.settings.showTocOutline;
         saveUserSettings(this.settings);
@@ -2074,6 +2338,30 @@ class LiteMarkApp {
       },
       { passive: true }
     );
+
+    // Workspace Folder Sidebar toggle & actions
+    this.elBtnSidebarToggle.addEventListener("click", () => {
+      void this.executeCommand("view:sidebar");
+    });
+    document.getElementById("btn-ws-collapse")!.addEventListener("click", () => {
+      this.workspaceOpen = false;
+      this.applyWorkspaceSidebarVisibility();
+    });
+    document.getElementById("btn-ws-open")!.addEventListener("click", () => {
+      void this.executeCommand("file:open-folder");
+    });
+    document.getElementById("btn-ws-new")!.addEventListener("click", () => {
+      if (!this.workspaceDir) {
+        void this.executeCommand("file:open-folder");
+        return;
+      }
+      this.wsCreatingNew = true;
+      this.renderWorkspaceTree();
+    });
+    this.elWsFilter.addEventListener("input", () => {
+      this.wsFilterQuery = this.elWsFilter.value;
+      this.renderWorkspaceTree();
+    });
 
     // TOC toggle & collapse
     this.elBtnTocToggle.addEventListener("click", () => {
@@ -2498,12 +2786,14 @@ class LiteMarkApp {
       }
     });
 
-    // Tauri native drag-and-drop for .md files
+    // Tauri native drag-and-drop for Markdown files & local images
     await win.onDragDropEvent((event) => {
       if (event.payload.type === "drop") {
         for (const p of event.payload.paths) {
           if (/\.(md|markdown|mdown|txt)$/i.test(p)) {
             void this.openFilePath(p);
+          } else if (/\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(p)) {
+            void this.handleDroppedImage(p);
           }
         }
       }
@@ -2515,6 +2805,9 @@ class LiteMarkApp {
         this.applySettingsToRuntime();
       }
     });
+  }
+  public refreshLayout(): void {
+    this.editor?.view.requestMeasure();
   }
 }
 
@@ -2531,6 +2824,7 @@ void (async () => {
       }
       await win.show();
       await win.setFocus();
+      app.refreshLayout();
     } catch {
       // Ignore outside Tauri
     }

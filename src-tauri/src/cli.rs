@@ -13,6 +13,8 @@ pub struct CliFileTarget {
 #[serde(rename_all = "camelCase")]
 pub struct CliLaunchAction {
     pub files: Vec<CliFileTarget>,
+    pub workspace_dir: Option<String>,
+    pub diff_mode: bool,
     pub new_tab: bool,
     pub preview_only: bool,
     pub show_help: bool,
@@ -22,17 +24,20 @@ pub struct CliLaunchAction {
 pub const CLI_HELP_TEXT: &str = r#"LiteMark (lm) - Lightweight Markdown Editor, Previewer & Exporter
 
 USAGE:
-    lm [OPTIONS] [FILE[:LINE]...]
+    lm [OPTIONS] [DIR | FILE[:LINE]...]
 
 OPTIONS:
+    -d, --diff       Open two files side by side in compare mode
     -n, --new        Open a new untitled tab
     -p, --preview    Open target file(s) directly in preview mode
     -h, --help       Print help information
     -v, --version    Print version information
 
 EXAMPLES:
+    lm .
     lm README.md
     lm docs\plan.md:42
+    lm --diff a.md b.md
     lm -p walkthrough.md
     lm -n
 "#;
@@ -135,6 +140,10 @@ pub fn parse_cli_args(args: &[String], cwd: &Path) -> CliLaunchAction {
                     action.show_version = true;
                     continue;
                 }
+                "-d" | "--diff" => {
+                    action.diff_mode = true;
+                    continue;
+                }
                 "-n" | "--new" => {
                     action.new_tab = true;
                     continue;
@@ -146,9 +155,10 @@ pub fn parse_cli_args(args: &[String], cwd: &Path) -> CliLaunchAction {
                 _ if arg.starts_with('-') && arg.len() > 1 => {
                     // Support combined short flags like -pn; ignore unknown flags before `--`
                     let chars = &arg[1..];
-                    if chars.chars().all(|c| matches!(c, 'n' | 'p' | 'h' | 'v')) {
+                    if chars.chars().all(|c| matches!(c, 'd' | 'n' | 'p' | 'h' | 'v')) {
                         for c in chars.chars() {
                             match c {
+                                'd' => action.diff_mode = true,
                                 'n' => action.new_tab = true,
                                 'p' => action.preview_only = true,
                                 'h' => action.show_help = true,
@@ -164,7 +174,12 @@ pub fn parse_cli_args(args: &[String], cwd: &Path) -> CliLaunchAction {
         }
 
         if !arg.trim().is_empty() {
-            action.files.push(resolve_target_path(arg, cwd));
+            let target = resolve_target_path(arg, cwd);
+            if target.line.is_none() && Path::new(&target.path).is_dir() {
+                action.workspace_dir = Some(target.path);
+            } else {
+                action.files.push(target);
+            }
         }
     }
 
@@ -237,5 +252,26 @@ mod tests {
         let parsed = parse_cli_args(&args, &cwd);
         assert_eq!(parsed.files.len(), 1);
         assert!(parsed.files[0].path.ends_with("-literal.md"));
+    }
+
+    #[test]
+    fn parses_directory_and_diff_flags() {
+        let dir = std::env::temp_dir().join("litemark_cli_dir_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let args = vec![
+            "lm.exe".into(),
+            "--diff".into(),
+            ".".into(),
+            "a.md".into(),
+            "b.md".into(),
+        ];
+        let parsed = parse_cli_args(&args, &dir);
+        assert!(parsed.diff_mode);
+        assert!(parsed.workspace_dir.is_some());
+        assert_eq!(parsed.files.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

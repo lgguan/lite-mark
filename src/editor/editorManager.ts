@@ -11,10 +11,11 @@ import {
   defaultHighlightStyle,
   foldGutter,
   syntaxHighlighting,
+  syntaxTree,
 } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorSelection, EditorState, Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Extension, Prec } from "@codemirror/state";
 import {
   EditorView,
   KeyBinding,
@@ -25,7 +26,9 @@ import {
   lineNumbers,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+import { t } from "../i18n";
 import { toCodeMirrorKey } from "../state/settingsStore";
+import { CommandItem, getSlashCommands } from "../ui/commandPalette";
 import {
   createLivePreviewExtension,
   refreshLivePreviewEffect,
@@ -113,6 +116,17 @@ export interface EditorManagerCallbacks {
   onFloatingToolbarRequest: (info: FloatingSelectionInfo | null) => void;
   onOpenLink?: (href: string) => void;
   onOpenImageLightbox?: (src: string) => void;
+  onExecuteCommand?: (cmdId: string) => void;
+}
+
+export function matchLineStartSlash(
+  lineText: string,
+  cursorInLine: number
+): { slashStart: number; query: string } | null {
+  if (cursorInLine !== lineText.length) return null;
+  const m = lineText.match(/^(\s*)\/([^\s/]*)$/);
+  if (!m) return null;
+  return { slashStart: m[1].length, query: m[2] };
 }
 
 export interface EditorAppearance {
@@ -137,6 +151,10 @@ export class EditorManager {
   private callbacks: EditorManagerCallbacks;
   private lastPointerPos: { x: number; y: number } | null = null;
   private suppressSelectionPopup = false;
+  private slashMenuEl: HTMLDivElement | null = null;
+  private slashMatch: { from: number; to: number; query: string } | null = null;
+  private slashItems: CommandItem[] = [];
+  private slashIndex = 0;
 
   constructor(
     container: HTMLElement,
@@ -225,6 +243,53 @@ export class EditorManager {
           : syntaxHighlighting(defaultHighlightStyle)
       ),
       this.keymapCompartment.of(keymap.of(this.buildMarkdownKeymap(appearance.shortcuts))),
+      Prec.highest(
+        keymap.of([
+          {
+            key: "ArrowDown",
+            run: () => {
+              if (!this.slashMatch || this.slashItems.length === 0) return false;
+              this.slashIndex = (this.slashIndex + 1) % this.slashItems.length;
+              this.renderSlashItems();
+              return true;
+            },
+          },
+          {
+            key: "ArrowUp",
+            run: () => {
+              if (!this.slashMatch || this.slashItems.length === 0) return false;
+              this.slashIndex =
+                (this.slashIndex - 1 + this.slashItems.length) % this.slashItems.length;
+              this.renderSlashItems();
+              return true;
+            },
+          },
+          {
+            key: "Enter",
+            run: () => {
+              if (!this.slashMatch || this.slashItems.length === 0) return false;
+              this.acceptSlashCommand(this.slashItems[this.slashIndex]);
+              return true;
+            },
+          },
+          {
+            key: "Tab",
+            run: () => {
+              if (!this.slashMatch || this.slashItems.length === 0) return false;
+              this.acceptSlashCommand(this.slashItems[this.slashIndex]);
+              return true;
+            },
+          },
+          {
+            key: "Escape",
+            run: () => {
+              if (!this.slashMatch) return false;
+              this.closeSlashMenu();
+              return true;
+            },
+          },
+        ])
+      ),
       keymap.of([
         ...searchKeymap,
         ...historyKeymap,
@@ -243,9 +308,18 @@ export class EditorManager {
           if (update.state.selection.main.empty) {
             this.callbacks.onFloatingToolbarRequest(null);
           }
+          if (this.callbacks.onExecuteCommand) {
+            this.updateSlashMenu(update.view);
+          }
         }
       }),
       EditorView.domEventHandlers({
+        blur: () => {
+          window.setTimeout(() => {
+            if (!this.view.hasFocus) this.closeSlashMenu();
+          }, 0);
+          return false;
+        },
         mousedown: () => {
           this.callbacks.onFloatingToolbarRequest(null);
           return false;
@@ -369,9 +443,6 @@ export class EditorManager {
     const currentExt = this.livePreviewCompartment.get(this.view.state);
     const stateHasLive = Array.isArray(currentExt) ? currentExt.length > 0 : Boolean(currentExt);
     const liveChanged = nextLive !== stateHasLive;
-    const needRefresh =
-      nextLive &&
-      (this.currentTheme !== appearance.theme || this.currentDocPath !== nextPath);
 
     this.currentTheme = appearance.theme;
     this.currentDocPath = nextPath;
@@ -395,7 +466,7 @@ export class EditorManager {
       ...(liveChanged
         ? [this.livePreviewCompartment.reconfigure(nextLive ? this.buildLivePreviewExt() : [])]
         : []),
-      ...(needRefresh && !liveChanged ? [refreshLivePreviewEffect.of(undefined)] : []),
+      ...(nextLive && !liveChanged ? [refreshLivePreviewEffect.of(undefined)] : []),
     ];
 
     this.view.dispatch({ effects });
@@ -434,5 +505,114 @@ export class EditorManager {
         userEvent: "input",
       });
     }
+  }
+
+  private ensureSlashMenuEl(): HTMLDivElement {
+    if (!this.slashMenuEl) {
+      const el = document.createElement("div");
+      el.className = "cm-slash-menu hidden";
+      el.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      document.body.appendChild(el);
+      this.slashMenuEl = el;
+    }
+    return this.slashMenuEl;
+  }
+
+  private closeSlashMenu(): void {
+    this.slashMatch = null;
+    this.slashItems = [];
+    this.slashIndex = 0;
+    this.slashMenuEl?.classList.add("hidden");
+  }
+
+  private updateSlashMenu(view: EditorView): void {
+    const sel = view.state.selection.main;
+    if (!sel.empty || view.composing) {
+      this.closeSlashMenu();
+      return;
+    }
+    const line = view.state.doc.lineAt(sel.head);
+    const matched = matchLineStartSlash(line.text, sel.head - line.from);
+    if (!matched) {
+      this.closeSlashMenu();
+      return;
+    }
+    // Avoid triggering inside fenced code blocks
+    let inCode = false;
+    let node: { name: string; parent: { name: string; parent: unknown } | null } | null =
+      syntaxTree(view.state).resolveInner(sel.head, -1);
+    while (node) {
+      if (node.name === "FencedCode" || node.name === "CodeBlock") {
+        inCode = true;
+        break;
+      }
+      node = node.parent as typeof node;
+    }
+    if (inCode) {
+      this.closeSlashMenu();
+      return;
+    }
+
+    const items = getSlashCommands(matched.query);
+    if (items.length === 0) {
+      this.closeSlashMenu();
+      return;
+    }
+
+    this.slashMatch = {
+      from: line.from + matched.slashStart,
+      to: sel.head,
+      query: matched.query,
+    };
+    this.slashItems = items;
+    this.slashIndex = Math.min(this.slashIndex, items.length - 1);
+    this.renderSlashItems();
+
+    const coords = view.coordsAtPos(sel.head);
+    const menu = this.ensureSlashMenuEl();
+    menu.classList.remove("hidden");
+    const rect = menu.getBoundingClientRect();
+    const menuW = rect.width || 240;
+    const menuH = rect.height || 240;
+    const left = Math.max(8, Math.min((coords?.left ?? 40), window.innerWidth - menuW - 12));
+    const spaceBelow = window.innerHeight - (coords?.bottom ?? 80);
+    const top =
+      spaceBelow >= menuH + 12 || (coords?.top ?? 80) < menuH
+        ? Math.min(window.innerHeight - menuH - 8, (coords?.bottom ?? 80) + 4)
+        : Math.max(8, (coords?.top ?? 80) - menuH - 4);
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+
+  private renderSlashItems(): void {
+    const menu = this.ensureSlashMenuEl();
+    menu.innerHTML = "";
+    this.slashItems.forEach((item, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cm-slash-item" + (idx === this.slashIndex ? " selected" : "");
+      btn.textContent = t(item.labelKey);
+      btn.addEventListener("click", () => {
+        this.acceptSlashCommand(item);
+      });
+      menu.appendChild(btn);
+    });
+    menu.querySelector(".cm-slash-item.selected")?.scrollIntoView({ block: "nearest" });
+  }
+
+  private acceptSlashCommand(item: CommandItem): void {
+    const match = this.slashMatch;
+    this.closeSlashMenu();
+    if (!match) return;
+    this.view.dispatch({
+      changes: { from: match.from, to: match.to, insert: "" },
+      selection: EditorSelection.cursor(match.from),
+      userEvent: "input",
+    });
+    this.view.focus();
+    this.callbacks.onExecuteCommand?.(item.id);
   }
 }

@@ -8,6 +8,7 @@ export interface CommandItem {
 export const COMMAND_LIST: CommandItem[] = [
   { id: "file:new", labelKey: "cmd.file:new" },
   { id: "file:open", labelKey: "cmd.file:open" },
+  { id: "file:open-folder", labelKey: "cmd.file:open-folder" },
   { id: "file:save", labelKey: "cmd.file:save" },
   { id: "file:save-as", labelKey: "cmd.file:save-as" },
   { id: "file:close", labelKey: "cmd.file:close" },
@@ -41,6 +42,9 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "fmt:h1", labelKey: "cmd.fmt:h1" },
   { id: "fmt:h2", labelKey: "cmd.fmt:h2" },
   { id: "fmt:h3", labelKey: "cmd.fmt:h3" },
+  { id: "fmt:h4", labelKey: "cmd.fmt:h4" },
+  { id: "fmt:h5", labelKey: "cmd.fmt:h5" },
+  { id: "fmt:h6", labelKey: "cmd.fmt:h6" },
   { id: "fmt:ul", labelKey: "cmd.fmt:ul" },
   { id: "fmt:ol", labelKey: "cmd.fmt:ol" },
   { id: "fmt:task", labelKey: "cmd.fmt:task" },
@@ -80,9 +84,46 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "view:split", labelKey: "cmd.view:split" },
   { id: "view:preview", labelKey: "cmd.view:preview" },
   { id: "view:compare", labelKey: "cmd.view:compare" },
+  { id: "view:sidebar", labelKey: "cmd.view:sidebar" },
   { id: "view:toc", labelKey: "cmd.view:toc" },
   { id: "view:theme", labelKey: "cmd.view:theme" },
 ];
+
+const SLASH_COMMAND_IDS = [
+  "fmt:h1",
+  "fmt:h2",
+  "fmt:h3",
+  "fmt:ul",
+  "fmt:ol",
+  "fmt:task",
+  "fmt:quote",
+  "table:insert",
+  "fmt:codeblock",
+  "fmt:math",
+  "fmt:mermaid-flow",
+  "fmt:mermaid-seq",
+  "fmt:alert-note",
+  "fmt:alert-tip",
+  "fmt:alert-warning",
+  "fmt:hr",
+  "fmt:toc-marker",
+  "fmt:details",
+  "fmt:frontmatter",
+  "fmt:emoji",
+];
+
+const SLASH_COMMANDS: CommandItem[] = SLASH_COMMAND_IDS.map((id) =>
+  COMMAND_LIST.find((c) => c.id === id)
+).filter((c): c is CommandItem => Boolean(c));
+
+export function getSlashCommands(query: string): CommandItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return SLASH_COMMANDS;
+  return SLASH_COMMANDS.filter((item) => {
+    const label = t(item.labelKey).toLowerCase();
+    return label.includes(q) || item.id.toLowerCase().includes(q);
+  });
+}
 
 export interface CommandPaletteDeps {
   getShortcuts: () => Record<string, string>;
