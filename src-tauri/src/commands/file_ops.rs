@@ -56,6 +56,15 @@ pub struct WorkspaceSearchHit {
     pub snippet: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageCleanupResult {
+    pub target_dir: String,
+    pub files: Vec<String>,
+    pub total_bytes: u64,
+    pub moved_count: usize,
+}
+
 /// Resolve app data directory with portable-mode priority (no admin rights ever needed).
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
@@ -624,6 +633,251 @@ pub fn ensure_lm_executable() -> Result<CliSetupResult, String> {
     })
 }
 
+#[tauri::command]
+pub fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let target = Path::new(&path);
+    if !target.exists() {
+        return Err(format!("路径不存在: {path}"));
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if target.is_dir() {
+            cmd.arg(target);
+        } else {
+            cmd.args(["/select,", &path]);
+        }
+        cmd.spawn().map_err(|e| format!("打开资源管理器失败: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Err("仅支持 Windows 资源管理器定位".into())
+    }
+}
+
+#[tauri::command]
+pub fn create_workspace_folder(dir_path: String) -> Result<String, String> {
+    let p = PathBuf::from(dir_path.trim());
+    if p.as_os_str().is_empty() {
+        return Err("文件夹路径不能为空".into());
+    }
+    if p.exists() {
+        return Err(format!("目录已存在: {}", p.display()));
+    }
+    fs::create_dir_all(&p).map_err(|e| format!("新建文件夹失败: {e}"))?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
+fn move_path_to_trash_impl(target: &Path) -> Result<(), String> {
+    if !target.exists() {
+        return Err(format!("路径不存在: {}", target.display()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::{
+            SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+            FO_DELETE, SHFILEOPSTRUCTW,
+        };
+
+        let canonical = dunce_like_strip(fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf()));
+        let mut wide: Vec<u16> = canonical.as_os_str().encode_wide().collect();
+        // SHFileOperationW requires double-NUL terminated string list
+        wide.push(0);
+        wide.push(0);
+
+        let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+        op.wFunc = FO_DELETE;
+        op.pFrom = PCWSTR(wide.as_ptr());
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16;
+
+        let ret = unsafe { SHFileOperationW(&mut op) };
+        if ret != 0 || op.fAnyOperationsAborted.as_bool() {
+            return Err(format!("移入回收站失败 (code: {ret})"));
+        }
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        if target.is_dir() {
+            fs::remove_dir_all(target).map_err(|e| e.to_string())
+        } else {
+            fs::remove_file(target).map_err(|e| e.to_string())
+        }
+    }
+}
+
+#[cfg(windows)]
+fn dunce_like_strip(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest.strip_prefix(r"UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        return PathBuf::from(rest);
+    }
+    p
+}
+
+#[tauri::command]
+pub fn move_to_trash(path: String, state: State<'_, AppState>) -> Result<(), String> {
+    let target = Path::new(&path);
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(w) = guard.as_ref() {
+            w.unwatch_file(target);
+        }
+    }
+    move_path_to_trash_impl(target)
+}
+
+fn is_image_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|s| {
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn cleanup_unused_images_in_dir(
+    target_dir: &Path,
+    reference_corpus_lower: &str,
+    dry_run: bool,
+    use_trash: bool,
+) -> Result<ImageCleanupResult, String> {
+    let dir_str = target_dir.to_string_lossy().into_owned();
+    if !target_dir.is_dir() {
+        return Ok(ImageCleanupResult {
+            target_dir: dir_str,
+            files: Vec::new(),
+            total_bytes: 0,
+            moved_count: 0,
+        });
+    }
+
+    let mut unused_paths: Vec<PathBuf> = Vec::new();
+    let mut unused_names: Vec<String> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    let read_dir = fs::read_dir(target_dir).map_err(|e| format!("读取图片目录失败: {e}"))?;
+    for item in read_dir.flatten() {
+        let path = item.path();
+        if !path.is_file() || !is_image_ext(&path) {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let encoded_space = lower.replace(' ', "%20");
+        if reference_corpus_lower.contains(&lower)
+            || reference_corpus_lower.contains(&encoded_space)
+        {
+            continue;
+        }
+        if let Ok(meta) = fs::metadata(&path) {
+            total_bytes = total_bytes.saturating_add(meta.len());
+        }
+        unused_names.push(name.to_string());
+        unused_paths.push(path);
+    }
+
+    unused_names.sort();
+
+    let mut moved_count = 0;
+    if !dry_run {
+        for p in &unused_paths {
+            if use_trash {
+                move_path_to_trash_impl(p)?;
+            } else {
+                fs::remove_file(p).map_err(|e| e.to_string())?;
+            }
+            moved_count += 1;
+        }
+    }
+
+    Ok(ImageCleanupResult {
+        target_dir: dir_str,
+        files: unused_names,
+        total_bytes,
+        moved_count,
+    })
+}
+
+#[tauri::command]
+pub fn cleanup_unused_images(
+    doc_path: Option<String>,
+    assets_dir: Option<String>,
+    open_contents: Vec<String>,
+    dry_run: bool,
+) -> Result<ImageCleanupResult, String> {
+    let folder_name = assets_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains(".."))
+        .unwrap_or("assets");
+
+    let mut corpus = String::new();
+    for text in &open_contents {
+        corpus.push_str(text);
+        corpus.push('\n');
+    }
+
+    let target_dir = match doc_path.as_deref().filter(|s| !s.is_empty()) {
+        Some(p) => {
+            let parent = Path::new(p)
+                .parent()
+                .ok_or_else(|| "无法解析文档目录".to_string())?;
+            // Include sibling markdown documents in the same directory so shared assets are preserved.
+            if let Ok(siblings) = fs::read_dir(parent) {
+                for item in siblings.flatten() {
+                    let sp = item.path();
+                    if sp.is_file() {
+                        let is_md = sp
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .map(|s| matches!(s.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdown" | "txt"))
+                            .unwrap_or(false);
+                        if is_md {
+                            if let Ok(bytes) = fs::read(&sp) {
+                                let (decoded, _, _) = decode_markdown_bytes(&bytes);
+                                corpus.push_str(&decoded);
+                                corpus.push('\n');
+                            }
+                        }
+                    }
+                }
+            }
+            parent.join(folder_name)
+        }
+        None => {
+            // Preserve images still referenced by saved hot-exit drafts.
+            if let Ok(draft_items) = fs::read_dir(drafts_dir()) {
+                for item in draft_items.flatten() {
+                    let dp = item.path();
+                    if dp.extension().and_then(|e| e.to_str()) == Some("json") {
+                        if let Ok(bytes) = fs::read(&dp) {
+                            if let Ok(entry) = serde_json::from_slice::<DraftEntry>(&bytes) {
+                                corpus.push_str(&entry.content);
+                                corpus.push('\n');
+                            }
+                        }
+                    }
+                }
+            }
+            resolve_data_dir().join("temp_assets")
+        }
+    };
+
+    cleanup_unused_images_in_dir(&target_dir, &corpus.to_ascii_lowercase(), dry_run, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,6 +985,29 @@ mod tests {
         assert_eq!(pruned, 1);
         assert!(dir.join("tab-keep.json").exists());
         assert!(!dir.join("tab-stale.json").exists());
+
+        fs::write(dir.join("assets").join("orphan.png"), "ORPHAN").unwrap();
+        let dry = cleanup_unused_images_in_dir(
+            &dir.join("assets"),
+            "![kept](assets/skip.png)",
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(dry.files, vec!["orphan.png"]);
+        assert_eq!(dry.moved_count, 0);
+        assert!(dir.join("assets").join("orphan.png").exists());
+
+        let cleaned = cleanup_unused_images_in_dir(
+            &dir.join("assets"),
+            "![kept](assets/skip.png)",
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(cleaned.moved_count, 1);
+        assert!(dir.join("assets").join("skip.png").exists());
+        assert!(!dir.join("assets").join("orphan.png").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

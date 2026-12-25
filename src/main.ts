@@ -65,8 +65,16 @@ import {
   pushRecentFile,
 } from "./state/tabStore";
 import { CommandPaletteController, QuickOpenEntry } from "./ui/commandPalette";
+import { ContextMenuController, ContextMenuEntry } from "./ui/contextMenu";
 import { ExportModalsController } from "./ui/exportModals";
 import { SettingsModalController } from "./ui/settingsModal";
+
+interface ImageCleanupResult {
+  targetDir: string;
+  files: string[];
+  totalBytes: number;
+  movedCount: number;
+}
 
 interface CliFileTarget {
   path: string;
@@ -159,7 +167,9 @@ class LiteMarkApp {
   private expandedDirs = new Set<string>();
   private dirCache = new Map<string, WorkspaceEntry[]>();
   private wsFilterQuery = "";
-  private wsCreatingNew = false;
+  private wsPendingInput: { parentDir: string; kind: "file" | "folder" } | null = null;
+  private wsRenamingPath: string | null = null;
+  private contextMenu = new ContextMenuController();
 
   private themeMdStyleEl!: HTMLStyleElement;
   private themeHljsStyleEl!: HTMLStyleElement;
@@ -316,6 +326,18 @@ class LiteMarkApp {
       },
       onExecuteCommand: (cmdId) => {
         void this.executeCommand(cmdId);
+      },
+      onCopyTable: async (tableMd) => {
+        try {
+          await this.writeRichTextToClipboard(tableMd);
+          return true;
+        } catch (err) {
+          await message(`${t("export.failTitle")}: ${String(err)}`, {
+            title: "LiteMark",
+            kind: "error",
+          });
+          return false;
+        }
       },
     });
 
@@ -1003,11 +1025,11 @@ class LiteMarkApp {
     }
   }
 
-  private async closeTab(tabId: string): Promise<void> {
+  private async closeTab(tabId: string, skipDirtyConfirm = false): Promise<void> {
     const tab = this.store.tabs.find((t) => t.id === tabId);
     if (!tab) return;
 
-    if (tab.isDirty) {
+    if (tab.isDirty && !skipDirtyConfirm) {
       const text = this.getTabText(tab);
       if (tab.filePath || text.trim().length > 0) {
         const shouldSave = await confirm(t("dialog.closeConfirm", { title: tab.title }), {
@@ -1082,6 +1104,12 @@ class LiteMarkApp {
     this.renderTabBar();
   }
 
+  private async closeMultipleTabs(tabIds: string[], skipDirtyConfirm = false): Promise<void> {
+    for (const id of [...tabIds]) {
+      await this.closeTab(id, skipDirtyConfirm);
+    }
+  }
+
   private async commitTabRename(tabId: string, rawName: string): Promise<void> {
     this.renamingTabId = null;
     const tab = this.store.tabs.find((t) => t.id === tabId);
@@ -1106,42 +1134,286 @@ class LiteMarkApp {
       return;
     }
 
-    // Rename file in same directory on disk
-    const oldPath = tab.filePath;
+    await this.renameFileOnDisk(tab.filePath, cleaned, tab.title);
+  }
+
+  private async renameFileOnDisk(
+    oldPath: string,
+    rawName: string,
+    fallbackSourceTitle?: string
+  ): Promise<string | null> {
+    const cleaned = rawName.trim().replace(/[<>:"/\\|?*]/g, "");
+    const oldTitle = fallbackSourceTitle ?? extractFileName(oldPath);
+    if (!cleaned || cleaned === oldTitle) {
+      this.renderTabBar();
+      return null;
+    }
+
     const sepIdx = Math.max(oldPath.lastIndexOf("\\"), oldPath.lastIndexOf("/"));
     const dir = sepIdx >= 0 ? oldPath.slice(0, sepIdx + 1) : "";
     let finalName = cleaned;
     if (!finalName.includes(".")) {
-      const dotIdx = tab.title.lastIndexOf(".");
-      if (dotIdx > 0) finalName += tab.title.slice(dotIdx);
+      const dotIdx = oldTitle.lastIndexOf(".");
+      if (dotIdx > 0) finalName += oldTitle.slice(dotIdx);
     }
     const newPath = `${dir}${finalName}`;
     if (newPath.toLowerCase() === oldPath.toLowerCase()) {
       this.renderTabBar();
-      return;
+      return null;
     }
 
     try {
       const actualPath = await invoke<string>("rename_markdown_file", { oldPath, newPath });
-      tab.filePath = actualPath;
-      tab.title = extractFileName(actualPath);
+      const normOld = oldPath.replace(/\\/g, "/").toLowerCase();
+      for (const tab of this.store.tabs) {
+        if (tab.filePath && tab.filePath.replace(/\\/g, "/").toLowerCase() === normOld) {
+          tab.filePath = actualPath;
+          tab.title = extractFileName(actualPath);
+        }
+      }
       pushRecentFile(actualPath);
       this.renderTabBar();
-      if (tab.id === this.store.activeTabId) {
-        this.updateStatusBar(tab);
+      const active = this.store.getActiveTab();
+      if (active) {
+        this.updateStatusBar(active);
         this.updateWindowTitle();
       }
       if (this.compareActive) {
         this.populateCompareSelect();
       }
+      this.refreshWorkspaceForPath(oldPath);
+      this.refreshWorkspaceForPath(actualPath);
       this.persistSession();
+      return actualPath;
     } catch (err) {
       this.renderTabBar();
       await message(t("dialog.renameFail", { err: String(err) }), {
         title: t("dialog.renameTitle"),
         kind: "error",
       });
+      return null;
     }
+  }
+
+  private async revealInExplorer(path: string): Promise<void> {
+    try {
+      await invoke("reveal_in_explorer", { path });
+    } catch (err) {
+      await message(t("ctx.explorerFail", { err: String(err) }), {
+        title: "LiteMark",
+        kind: "error",
+      });
+    }
+  }
+
+  private getRelativeWorkspacePath(targetPath: string): string {
+    if (!this.workspaceDir) return targetPath;
+    const rootClean = this.workspaceDir.replace(/[\\/]+$/, "");
+    const normRoot = rootClean.replace(/\\/g, "/").toLowerCase();
+    const normTarget = targetPath.replace(/\\/g, "/");
+    if (normTarget.toLowerCase().startsWith(`${normRoot}/`)) {
+      return normTarget.slice(normRoot.length + 1);
+    }
+    return targetPath;
+  }
+
+  private async trashPathAndCloseTabs(targetPath: string, isDir: boolean): Promise<void> {
+    const normTarget = targetPath.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    const affectedTabs = this.store.tabs.filter((tab) => {
+      if (!tab.filePath) return false;
+      const normTab = tab.filePath.replace(/\\/g, "/").toLowerCase();
+      return isDir ? normTab.startsWith(`${normTarget}/`) : normTab === normTarget;
+    });
+    const hasDirty = affectedTabs.some((tab) => tab.isDirty);
+    const prompt =
+      t("ctx.trashConfirm", { name: extractFileName(targetPath) }) +
+      (hasDirty ? t("ctx.trashDirtyWarn") : "");
+
+    const ok = await confirm(prompt, {
+      title: t("ctx.moveToTrash"),
+      kind: "warning",
+    });
+    if (!ok) return;
+
+    try {
+      await invoke("move_to_trash", { path: targetPath });
+      if (affectedTabs.length > 0) {
+        await this.closeMultipleTabs(
+          affectedTabs.map((tab) => tab.id),
+          true
+        );
+      }
+      if (isDir) {
+        this.expandedDirs.delete(targetPath);
+        this.dirCache.delete(targetPath);
+      }
+      this.refreshWorkspaceForPath(targetPath);
+    } catch (err) {
+      await message(t("ctx.trashFail", { err: String(err) }), {
+        title: "LiteMark",
+        kind: "error",
+      });
+    }
+  }
+
+  private async startWorkspaceCreate(parentDir: string, kind: "file" | "folder"): Promise<void> {
+    this.expandedDirs.add(parentDir);
+    if (!this.dirCache.has(parentDir)) {
+      try {
+        const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", {
+          dirPath: parentDir,
+        });
+        this.dirCache.set(parentDir, entries);
+      } catch {
+        this.dirCache.set(parentDir, []);
+      }
+    }
+    this.wsPendingInput = { parentDir, kind };
+    this.renderWorkspaceTree();
+  }
+
+  private openFolderContextMenu(e: MouseEvent, dirPath: string): void {
+    e.preventDefault();
+    e.stopPropagation();
+    const isRoot =
+      this.workspaceDir !== null &&
+      dirPath.replace(/\\/g, "/").toLowerCase() ===
+        this.workspaceDir.replace(/\\/g, "/").toLowerCase();
+
+    const entries: ContextMenuEntry[] = [
+      {
+        label: t("ctx.newFile"),
+        onSelect: () => this.startWorkspaceCreate(dirPath, "file"),
+      },
+      {
+        label: t("ctx.newFolder"),
+        onSelect: () => this.startWorkspaceCreate(dirPath, "folder"),
+      },
+      { separator: true },
+      {
+        label: t("ctx.revealExplorer"),
+        onSelect: () => this.revealInExplorer(dirPath),
+      },
+      {
+        label: t("ctx.copyPath"),
+        onSelect: () => navigator.clipboard?.writeText(dirPath),
+      },
+    ];
+    if (!isRoot) {
+      entries.push(
+        { separator: true },
+        {
+          label: t("ctx.moveToTrash"),
+          danger: true,
+          onSelect: () => this.trashPathAndCloseTabs(dirPath, true),
+        }
+      );
+    }
+    this.contextMenu.show(e.clientX, e.clientY, entries);
+  }
+
+  private openWorkspaceFileContextMenu(e: MouseEvent, filePath: string): void {
+    e.preventDefault();
+    e.stopPropagation();
+    const entries: ContextMenuEntry[] = [
+      {
+        label: t("ctx.open"),
+        onSelect: () => this.openFilePath(filePath),
+      },
+      {
+        label: t("ctx.openCompareRight"),
+        onSelect: async () => {
+          const opened = await this.openFilePath(filePath, { skipActivate: true });
+          if (opened) {
+            this.compareRightTabId = opened.id;
+            if (!this.compareActive) this.toggleCompareMode(true);
+            else {
+              this.populateCompareSelect();
+              this.renderCompareRightPane();
+            }
+          }
+        },
+      },
+      { separator: true },
+      {
+        label: t("ctx.rename"),
+        onSelect: () => {
+          this.wsRenamingPath = filePath;
+          this.renderWorkspaceTree();
+        },
+      },
+      {
+        label: t("ctx.revealExplorer"),
+        onSelect: () => this.revealInExplorer(filePath),
+      },
+      {
+        label: t("ctx.copyPath"),
+        onSelect: () => navigator.clipboard?.writeText(filePath),
+      },
+      {
+        label: t("ctx.copyRelPath"),
+        onSelect: () => navigator.clipboard?.writeText(this.getRelativeWorkspacePath(filePath)),
+      },
+      { separator: true },
+      {
+        label: t("ctx.moveToTrash"),
+        danger: true,
+        onSelect: () => this.trashPathAndCloseTabs(filePath, false),
+      },
+    ];
+    this.contextMenu.show(e.clientX, e.clientY, entries);
+  }
+
+  private openTabContextMenu(e: MouseEvent, tab: TabDoc): void {
+    e.preventDefault();
+    e.stopPropagation();
+    const idx = this.store.tabs.findIndex((item) => item.id === tab.id);
+    const otherIds = this.store.tabs.filter((item) => item.id !== tab.id).map((item) => item.id);
+    const rightIds = idx >= 0 ? this.store.tabs.slice(idx + 1).map((item) => item.id) : [];
+
+    const entries: ContextMenuEntry[] = [
+      {
+        label: t("ctx.closeTab"),
+        onSelect: () => this.closeTab(tab.id),
+      },
+      {
+        label: t("ctx.closeOthers"),
+        disabled: otherIds.length === 0,
+        onSelect: () => this.closeMultipleTabs(otherIds),
+      },
+      {
+        label: t("ctx.closeRight"),
+        disabled: rightIds.length === 0,
+        onSelect: () => this.closeMultipleTabs(rightIds),
+      },
+      { separator: true },
+      {
+        label: t("ctx.rename"),
+        onSelect: () => this.startTabRename(tab.id),
+      },
+    ];
+
+    if (tab.filePath) {
+      const targetPath = tab.filePath;
+      entries.push(
+        {
+          label: t("ctx.revealExplorer"),
+          onSelect: () => this.revealInExplorer(targetPath),
+        },
+        {
+          label: t("ctx.copyPath"),
+          onSelect: () => navigator.clipboard?.writeText(targetPath),
+        },
+        { separator: true },
+        {
+          label: t("ctx.moveToTrash"),
+          danger: true,
+          onSelect: () => this.trashPathAndCloseTabs(targetPath, false),
+        }
+      );
+    }
+
+    this.contextMenu.show(e.clientX, e.clientY, entries);
   }
 
   private async handlePastedImage(fileName: string, dataUrl: string): Promise<void> {
@@ -1438,24 +1710,50 @@ class LiteMarkApp {
 
     this.elWsFolderName.textContent = extractFileName(rootDir) || rootDir;
 
-    if (this.wsCreatingNew) {
+    const appendPendingInput = (parentDir: string, depth: number) => {
+      if (!this.wsPendingInput || this.wsPendingInput.parentDir !== parentDir) return;
+      const kind = this.wsPendingInput.kind;
       const input = document.createElement("input");
       input.type = "text";
       input.className = "ws-new-input";
-      input.placeholder = t("ws.newPlaceholder");
+      input.style.marginLeft = `${8 + depth * 12}px`;
+      input.style.width = `calc(100% - ${12 + depth * 12}px)`;
+      input.placeholder =
+        kind === "folder" ? t("ws.newFolderPlaceholder") : t("ws.newPlaceholder");
       let settled = false;
       const finishNew = async (confirmCreate: boolean) => {
         if (settled) return;
         settled = true;
-        this.wsCreatingNew = false;
+        this.wsPendingInput = null;
         const rawName = input.value.trim();
         this.renderWorkspaceTree();
         if (!confirmCreate || !rawName) return;
         const safeName = rawName.replace(/[<>:"/\\|?*]/g, "");
         if (!safeName) return;
+        const sep = parentDir.includes("\\") ? "\\" : "/";
+        const baseClean = parentDir.replace(/[\\/]+$/, "");
+        if (kind === "folder") {
+          const folderPath = `${baseClean}${sep}${safeName}`;
+          try {
+            await invoke("create_workspace_folder", { dirPath: folderPath });
+            this.dirCache.delete(parentDir);
+            const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", {
+              dirPath: parentDir,
+            });
+            this.dirCache.set(parentDir, entries);
+            this.expandedDirs.add(folderPath);
+            this.dirCache.set(folderPath, []);
+            this.renderWorkspaceTree();
+          } catch (err) {
+            await message(t("ctx.folderCreateFail", { err: String(err) }), {
+              title: "LiteMark",
+              kind: "error",
+            });
+          }
+          return;
+        }
         const finalName = /\.[a-z0-9]+$/i.test(safeName) ? safeName : `${safeName}.md`;
-        const sep = rootDir.includes("\\") ? "\\" : "/";
-        const targetPath = `${rootDir.replace(/[\\/]+$/, "")}${sep}${finalName}`;
+        const targetPath = `${baseClean}${sep}${finalName}`;
         try {
           const check = await invoke<FileReadResult>("read_markdown_file", { path: targetPath });
           if (!check.exists) {
@@ -1465,11 +1763,11 @@ class LiteMarkApp {
               encoding: this.settings.defaultEncoding,
               lineEnding: this.settings.defaultLineEnding,
             });
-            this.dirCache.delete(rootDir);
+            this.dirCache.delete(parentDir);
             const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", {
-              dirPath: rootDir,
+              dirPath: parentDir,
             });
-            this.dirCache.set(rootDir, entries);
+            this.dirCache.set(parentDir, entries);
             this.renderWorkspaceTree();
           }
           await this.openFilePath(targetPath);
@@ -1489,13 +1787,14 @@ class LiteMarkApp {
       input.addEventListener("blur", () => void finishNew(false));
       this.elWsTree.appendChild(input);
       window.setTimeout(() => input.focus(), 0);
-    }
+    };
 
     const activePath = this.store.getActiveTab()?.filePath?.toLowerCase() ?? null;
     const filter = this.wsFilterQuery.trim().toLowerCase();
     let renderedCount = 0;
 
     const appendEntries = (dirPath: string, depth: number) => {
+      appendPendingInput(dirPath, depth);
       const entries = this.dirCache.get(dirPath) ?? [];
       for (const entry of entries) {
         if (entry.isDir) {
@@ -1531,6 +1830,7 @@ class LiteMarkApp {
             }
             this.renderWorkspaceTree();
           });
+          row.addEventListener("contextmenu", (e) => this.openFolderContextMenu(e, entry.path));
           this.elWsTree.appendChild(row);
           renderedCount++;
           if (expanded) {
@@ -1543,9 +1843,55 @@ class LiteMarkApp {
           row.className = "ws-entry" + (isActive ? " active" : "");
           row.style.paddingLeft = `${16 + depth * 12}px`;
           row.title = entry.path;
+
+          if (this.wsRenamingPath === entry.path) {
+            const icon = document.createElement("span");
+            icon.textContent = "📄";
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "ws-entry-rename";
+            input.value = entry.name;
+            let settled = false;
+            const finishRename = async (commit: boolean) => {
+              if (settled) return;
+              settled = true;
+              this.wsRenamingPath = null;
+              if (commit) {
+                await this.renameFileOnDisk(entry.path, input.value, entry.name);
+              } else {
+                this.renderWorkspaceTree();
+              }
+            };
+            input.addEventListener("keydown", (e) => {
+              e.stopPropagation();
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void finishRename(true);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                void finishRename(false);
+              }
+            });
+            input.addEventListener("blur", () => void finishRename(true));
+            input.addEventListener("click", (e) => e.stopPropagation());
+            row.appendChild(icon);
+            row.appendChild(input);
+            this.elWsTree.appendChild(row);
+            window.requestAnimationFrame(() => {
+              input.focus();
+              const dotIdx = input.value.lastIndexOf(".");
+              input.setSelectionRange(0, dotIdx > 0 ? dotIdx : input.value.length);
+            });
+            renderedCount++;
+            continue;
+          }
+
           row.innerHTML = `<span>📄</span><span class="ws-entry-label"></span>`;
           row.querySelector<HTMLElement>(".ws-entry-label")!.textContent = entry.name;
           row.addEventListener("click", () => void this.openFilePath(entry.path));
+          row.addEventListener("contextmenu", (e) =>
+            this.openWorkspaceFileContextMenu(e, entry.path)
+          );
           this.elWsTree.appendChild(row);
           renderedCount++;
         }
@@ -1553,7 +1899,7 @@ class LiteMarkApp {
     };
 
     appendEntries(rootDir, 0);
-    if (renderedCount === 0 && !this.wsCreatingNew) {
+    if (renderedCount === 0 && !this.wsPendingInput) {
       const empty = document.createElement("div");
       empty.className = "toc-empty";
       empty.textContent = t("ws.emptyMatch");
@@ -1856,6 +2202,7 @@ class LiteMarkApp {
           void this.closeTab(tab.id);
         }
       });
+      btn.addEventListener("contextmenu", (e) => this.openTabContextMenu(e, tab));
 
       this.elTabsContainer.appendChild(btn);
     }
@@ -1964,6 +2311,46 @@ class LiteMarkApp {
       case "file:save-as":
         if (active) await this.saveTab(active, true);
         break;
+      case "file:cleanup-images": {
+        try {
+          const openContents = this.store.tabs.map((tab) => this.getTabText(tab));
+          const preview = await invoke<ImageCleanupResult>("cleanup_unused_images", {
+            docPath: active?.filePath ?? null,
+            assetsDir: this.settings.imageAssetsDir,
+            openContents,
+            dryRun: true,
+          });
+          if (preview.files.length === 0) {
+            await message(t("cleanup.none"), { title: "LiteMark" });
+            break;
+          }
+          const kb = Math.max(1, Math.round(preview.totalBytes / 1024));
+          const listed = preview.files.slice(0, 8).join("\n");
+          const suffix = preview.files.length > 8 ? `\n... (+${preview.files.length - 8})` : "";
+          const confirmed = await confirm(
+            t("cleanup.confirm", {
+              count: preview.files.length,
+              kb,
+              preview: `${listed}${suffix}`,
+            }),
+            { title: t("cmd.file:cleanup-images"), kind: "warning" }
+          );
+          if (!confirmed) break;
+          const res = await invoke<ImageCleanupResult>("cleanup_unused_images", {
+            docPath: active?.filePath ?? null,
+            assetsDir: this.settings.imageAssetsDir,
+            openContents,
+            dryRun: false,
+          });
+          await message(t("cleanup.done", { count: res.movedCount }), { title: "LiteMark" });
+        } catch (err) {
+          await message(t("cleanup.fail", { err: String(err) }), {
+            title: "LiteMark",
+            kind: "error",
+          });
+        }
+        break;
+      }
       case "file:close":
         if (active) await this.closeTab(active.id);
         break;
@@ -2002,17 +2389,7 @@ class LiteMarkApp {
             : "";
         if (!source.trim()) break;
         try {
-          const richHtml = await this.preview.renderRichTextHtml(source, active?.filePath ?? null);
-          if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-            await navigator.clipboard.write([
-              new ClipboardItem({
-                "text/html": new Blob([richHtml], { type: "text/html" }),
-                "text/plain": new Blob([source], { type: "text/plain" }),
-              }),
-            ]);
-          } else {
-            await navigator.clipboard.writeText(richHtml);
-          }
+          await this.writeRichTextToClipboard(source);
           await message(t("export.richTextCopied"), { title: "LiteMark" });
         } catch (err) {
           await message(`${t("export.failTitle")}: ${String(err)}`, {
@@ -2238,6 +2615,16 @@ class LiteMarkApp {
         break;
       case "table:col-delete":
         this.runTableCommandWithCellFocus({ type: "delete-col" });
+        break;
+      case "table:delete":
+        flushActiveTableCell(this.editor.view);
+        runTableMutation(this.editor.view, { type: "delete-table" });
+        break;
+      case "table:sort-asc":
+        this.runTableCommandWithCellFocus({ type: "sort-col", dir: "asc" });
+        break;
+      case "table:sort-desc":
+        this.runTableCommandWithCellFocus({ type: "sort-col", dir: "desc" });
         break;
       case "table:align-left":
         this.runTableCommandWithCellFocus({ type: "align", align: "left" });
@@ -2502,8 +2889,12 @@ class LiteMarkApp {
         void this.executeCommand("file:open-folder");
         return;
       }
-      this.wsCreatingNew = true;
-      this.renderWorkspaceTree();
+      void this.startWorkspaceCreate(this.workspaceDir, "file");
+    });
+    this.elWsTree.addEventListener("contextmenu", (e) => {
+      if (!this.workspaceDir) return;
+      if ((e.target as HTMLElement).closest(".ws-entry")) return;
+      this.openFolderContextMenu(e, this.workspaceDir);
     });
     this.elWsFilter.addEventListener("input", () => {
       this.wsFilterQuery = this.elWsFilter.value;
@@ -2848,7 +3239,7 @@ class LiteMarkApp {
         return;
       }
       const btn = raw.closest<HTMLElement>(
-        "#toolbar [data-tooltip], #toolbar [title], #titlebar .icon-btn, #titlebar .win-btn"
+        "#toolbar [data-tooltip], #toolbar [title], #titlebar .icon-btn, #titlebar .win-btn, .cm-lp-table-act-btn"
       );
       if (!btn) {
         hideTooltip();
@@ -2884,7 +3275,7 @@ class LiteMarkApp {
 
     const toolbarEl = document.getElementById("toolbar");
     const titlebarEl = document.getElementById("titlebar");
-    for (const host of [toolbarEl, titlebarEl]) {
+    for (const host of [toolbarEl, titlebarEl, this.elEditorPane]) {
       host?.addEventListener("mouseover", onMouseOver);
       host?.addEventListener("mouseout", onMouseOut);
       host?.addEventListener("mousedown", hideTooltip);
@@ -2969,6 +3360,21 @@ class LiteMarkApp {
   }
   public refreshLayout(): void {
     this.editor?.view.requestMeasure();
+  }
+
+  private async writeRichTextToClipboard(source: string): Promise<void> {
+    const active = this.store.getActiveTab();
+    const richHtml = await this.preview.renderRichTextHtml(source, active?.filePath ?? null);
+    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/html": new Blob([richHtml], { type: "text/html" }),
+          "text/plain": new Blob([source], { type: "text/plain" }),
+        }),
+      ]);
+    } else {
+      await navigator.clipboard.writeText(richHtml);
+    }
   }
 }
 

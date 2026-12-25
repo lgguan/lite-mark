@@ -234,6 +234,8 @@ export type TableMutation =
   | { type: "delete-row" }
   | { type: "add-col"; left: boolean }
   | { type: "delete-col" }
+  | { type: "delete-table" }
+  | { type: "sort-col"; dir: "asc" | "desc" }
   | { type: "align"; align: TableAlign }
   | { type: "set-alignments"; alignments: TableAlign[] }
   | { type: "align-row"; align: TableAlign | "clear" }
@@ -409,6 +411,38 @@ export function applyTableMutationToText(
       targetCol = Math.min(currentColIndex, alignments.length - 1);
       break;
     }
+    case "delete-table": {
+      const nextLines = [
+        ...lines.slice(0, table.startLine),
+        ...lines.slice(table.endLine + 1),
+      ];
+      return {
+        nextText: nextLines.join("\n"),
+        tableText: "",
+        startLine: table.startLine,
+        endLine: table.endLine,
+        targetLineZeroBased: Math.min(table.startLine, Math.max(0, nextLines.length - 1)),
+        targetRowIndex: 0,
+        targetColIndex: 0,
+      };
+    }
+    case "sort-col": {
+      if (rows.length <= 2) return null;
+      const header = rows[0];
+      const dataRows = rows.slice(1);
+      const colIdx = currentColIndex;
+      const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+      const stripCellForSort = (raw: string) =>
+        splitCellAlignmentWrapper(raw).inner.replace(/<[^>]+>/g, "").trim();
+      dataRows.sort((a, b) => {
+        const av = stripCellForSort(a[colIdx] ?? "");
+        const bv = stripCellForSort(b[colIdx] ?? "");
+        const cmp = collator.compare(av, bv);
+        return mutation.dir === "asc" ? cmp : -cmp;
+      });
+      rows = [header, ...dataRows];
+      break;
+    }
     case "align": {
       alignments[currentColIndex] = mutation.align;
       break;
@@ -496,6 +530,22 @@ export function runTableMutation(
   }
   const startFrom = state.doc.line(res.startLine + 1).from;
   const endTo = state.doc.line(res.endLine + 1).to;
+  if (mutation.type === "delete-table") {
+    const deleteTo = endTo < state.doc.length ? endTo + 1 : endTo;
+    const deleteFrom =
+      endTo < state.doc.length ? startFrom : startFrom > 0 ? startFrom - 1 : startFrom;
+    view.dispatch({
+      changes: { from: deleteFrom, to: deleteTo, insert: "" },
+      selection: EditorSelection.cursor(Math.min(deleteFrom, state.doc.length - (deleteTo - deleteFrom))),
+      userEvent: "delete",
+    });
+    view.focus();
+    return {
+      startLine: res.startLine,
+      targetRowIndex: 0,
+      targetColIndex: 0,
+    };
+  }
   view.dispatch({
     changes: { from: startFrom, to: endTo, insert: res.tableText },
     userEvent: "input",

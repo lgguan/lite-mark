@@ -58,6 +58,32 @@ describe("tableCommands", () => {
       type: "delete-col",
     });
     expect(deletedCol!.nextText.split("\n")[0]).not.toContain("列 2");
+
+    const withProse = `Above\n\n${raw}\n\nBelow`;
+    const deletedTable = applyTableMutationToText(withProse, 3, 2, {
+      type: "delete-table",
+    });
+    expect(deletedTable).not.toBeNull();
+    expect(deletedTable!.tableText).toBe("");
+    expect(deletedTable!.nextText).toBe("Above\n\n\nBelow");
+
+    const unsorted = [
+      "| Name | Score |",
+      "| --- | --- |",
+      "| Bob | 10 |",
+      "| Alice | 2 |",
+      "| Cara | 3 |",
+    ].join("\n");
+    const asc = applyTableMutationToText(unsorted, 2, 10, { type: "sort-col", dir: "asc" });
+    expect(asc!.nextText.split("\n").map((l) => l.trim())).toEqual([
+      "| Name  | Score |",
+      "| ----- | ----- |",
+      "| Alice | 2     |",
+      "| Cara  | 3     |",
+      "| Bob   | 10    |",
+    ]);
+    const desc = applyTableMutationToText(asc!.nextText, 2, 10, { type: "sort-col", dir: "desc" });
+    expect(desc!.nextText.split("\n")[2]).toContain("Bob");
   });
 
   it("supports per-column alignment matrix, row alignment, and single-cell alignment", () => {

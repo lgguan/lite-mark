@@ -359,9 +359,8 @@ describe("livePreview helpers", () => {
     expect(view.state.doc.toString().split("\n").length).toBe(6);
 
     // Click raw source toggle </> -> unfolds markdown pipes; moving cursor outside restores widget
-    const rawBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".cm-lp-table-act-btn")).find(
-      (b) => b.textContent === "</>"
-    );
+    const rawBtn =
+      host.querySelector<HTMLButtonElement>('[data-lp-table-act="raw-source"]') ?? undefined;
     expect(rawBtn).not.toBeUndefined();
     rawBtn!.click();
     expect(host.querySelector(".cm-lp-table-editor")).toBeNull();
@@ -531,6 +530,47 @@ describe("livePreview helpers", () => {
       );
       expect(winSafe).toContain("src=\"C:%5CUsers%5CN.Liu%5C");
       expect(winSafe).not.toContain("javascript:");
+
+      const tableHost = document.createElement("div");
+      document.body.appendChild(tableHost);
+      const tableView = new EditorView({
+        parent: tableHost,
+        state: EditorState.create({
+          doc: "Intro\n\n| H1 | H2 |\n| --- | --- |\n| b | 10 |\n| a | 2 |\n\nOutro",
+          selection: EditorSelection.cursor(0),
+          extensions: [
+            markdown({ base: markdownLanguage }),
+            createLivePreviewExtension({
+              getDocPath: () => null,
+              getTheme: () => "light",
+              onToggleTaskAtLine: vi.fn(),
+              onOpenLink: vi.fn(),
+              onOpenImageLightbox: vi.fn(),
+            }),
+          ],
+        }),
+      });
+      const actBtns = tableHost.querySelectorAll<HTMLButtonElement>(".cm-lp-table-act-btn");
+      expect(actBtns.length).toBe(15);
+      expect(tableHost.querySelector<HTMLElement>('[data-lp-table-act="row-above"]')?.dataset.tooltip).toBeTruthy();
+      expect(tableHost.querySelector('[data-lp-table-act="col-left"]')).not.toBeNull();
+      expect(tableHost.querySelector(".cm-lp-table-dim")?.textContent).toContain("3");
+
+      const sortAscBtn = tableHost.querySelector<HTMLButtonElement>('[data-lp-table-act="sort-asc"]');
+      expect(sortAscBtn).not.toBeNull();
+      sortAscBtn!.click();
+      const sortedLines = tableView.state.doc.toString().split("\n");
+      expect(sortedLines[4]).toContain("| a");
+      expect(sortedLines[5]).toContain("| b");
+
+      const delBtn = tableHost.querySelector<HTMLButtonElement>('[data-lp-table-act="table-delete"]');
+      expect(delBtn).not.toBeNull();
+      delBtn!.click();
+      expect(tableView.state.doc.toString()).not.toContain("| H1 | H2 |");
+      expect(tableView.state.doc.toString()).toContain("Intro");
+      expect(tableView.state.doc.toString()).toContain("Outro");
+      tableView.destroy();
+      tableHost.remove();
 
       host.remove();
     } finally {

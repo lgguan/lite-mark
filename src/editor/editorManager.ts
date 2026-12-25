@@ -117,6 +117,7 @@ export interface EditorManagerCallbacks {
   onOpenLink?: (href: string) => void;
   onOpenImageLightbox?: (src: string) => void;
   onExecuteCommand?: (cmdId: string) => void;
+  onCopyTable?: (tableMd: string) => Promise<boolean> | boolean | void;
 }
 
 export function matchLineStartSlash(
@@ -196,6 +197,8 @@ export class EditorManager {
         this.toggleTaskAtLine(lineZeroBased, checked),
       onOpenLink: (href) => this.callbacks.onOpenLink?.(href),
       onOpenImageLightbox: (src) => this.callbacks.onOpenImageLightbox?.(src),
+      onExecuteCommand: (cmdId) => this.callbacks.onExecuteCommand?.(cmdId),
+      onCopyTable: (md) => this.callbacks.onCopyTable?.(md),
     });
   }
 

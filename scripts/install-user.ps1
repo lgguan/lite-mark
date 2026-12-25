@@ -12,6 +12,7 @@
 param(
     [string]$SourceExe = "",
     [string]$InstallDir = "$env:LOCALAPPDATA\Programs\LiteMark",
+    [switch]$CloseRunning,
     [switch]$Uninstall
 )
 
@@ -61,12 +62,84 @@ function Update-UserPath {
     [Environment]::SetEnvironmentVariable("Path", ($filtered -join ";"), "User")
 }
 
+function Stop-RunningLiteMarkIfNeeded {
+    param(
+        [string]$ActionLabel = "安装"
+    )
+    $procs = @(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) {
+        return
+    }
+
+    $shouldClose = $CloseRunning.IsPresent
+    if (-not $shouldClose) {
+        if ([Console]::IsInputRedirected) {
+            Write-Error "检测到 LiteMark 正在运行（$($procs.Count) 个进程）。请先关闭软件，或传入 -CloseRunning 自动退出后继续$ActionLabel。"
+            exit 1
+        }
+        $reply = Read-Host "检测到 LiteMark 正在运行（$($procs.Count) 个进程），是否退出 LiteMark 并继续$ActionLabel？[Y/n]"
+        $trimmed = if ($null -ne $reply) { $reply.Trim() } else { "n" }
+        $shouldClose = ($trimmed -eq "" -or $trimmed -match '^(y|yes)$')
+    }
+
+    if (-not $shouldClose) {
+        Write-Host "已取消$ActionLabel：请先保存并关闭正在运行的 LiteMark。"
+        exit 1
+    }
+
+    Write-Host "正在请求 LiteMark 优雅退出..."
+    foreach ($p in $procs) {
+        try {
+            if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+                $null = $p.CloseMainWindow()
+            }
+        } catch {}
+    }
+
+    $deadline = (Get-Date).AddSeconds(3)
+    while ((Get-Date) -lt $deadline) {
+        $alive = @(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue)
+        if ($alive.Count -eq 0) {
+            break
+        }
+        Start-Sleep -Milliseconds 150
+    }
+
+    $remaining = @(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue)
+    if ($remaining.Count -gt 0) {
+        Write-Host "正在强制结束残留的 LiteMark 进程..."
+        $remaining | Stop-Process -Force -ErrorAction SilentlyContinue
+        $forceDeadline = (Get-Date).AddSeconds(3)
+        while ((Get-Date) -lt $forceDeadline) {
+            if (@(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue).Count -eq 0) {
+                break
+            }
+            Start-Sleep -Milliseconds 150
+        }
+    }
+
+    if (@(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue).Count -gt 0) {
+        Write-Error "无法退出正在运行的 LiteMark 进程，请手动关闭后重试。"
+        exit 1
+    }
+    Start-Sleep -Milliseconds 200
+}
+
 $extensions = @('.md', '.markdown', '.mdown')
 $progId = 'LiteMark.Markdown'
 $startMenuShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\LiteMark.lnk'
-$uninstallRegKey = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteMark'
+$legacyNsisUninstKey = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteMark'
+$uninstallRegKey = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteMark.UserScript'
+
+function Remove-LegacyScriptUninstallKey {
+    $legacy = Get-ItemProperty -Path $legacyNsisUninstKey -ErrorAction SilentlyContinue
+    if ($legacy -and ($legacy.UninstallString -like 'powershell.exe*')) {
+        Remove-Item -Path $legacyNsisUninstKey -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
 if ($Uninstall) {
+    Stop-RunningLiteMarkIfNeeded -ActionLabel "卸载"
     foreach ($ext in $extensions) {
         Remove-Item -Path "Registry::HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\$ext\shell\LiteMark" -Recurse -Force -ErrorAction SilentlyContinue
         $owp = "Registry::HKEY_CURRENT_USER\Software\Classes\$ext\OpenWithProgids"
@@ -77,9 +150,12 @@ if ($Uninstall) {
     Remove-Item -Path "Registry::HKEY_CURRENT_USER\Software\Classes\$progId" -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path 'Registry::HKEY_CURRENT_USER\Software\Classes\Applications\lm.exe' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path 'Registry::HKEY_CURRENT_USER\Software\Classes\Applications\litemark.exe' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path 'Registry::HKEY_CURRENT_USER\Software\Classes\Directory\shell\LiteMark' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path 'Registry::HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\LiteMark' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -Path 'Registry::HKEY_CURRENT_USER\Software\LiteMark' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path 'Registry::HKEY_CURRENT_USER\Software\RegisteredApplications' -Name 'LiteMark' -ErrorAction SilentlyContinue
     Remove-Item -Path $uninstallRegKey -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-LegacyScriptUninstallKey
     Remove-Item -Path $startMenuShortcut -Force -ErrorAction SilentlyContinue
     Update-UserPath -AddDir '' -RemoveDirs @($InstallDir)
     if (Test-Path $InstallDir) {
@@ -108,6 +184,8 @@ if (-not $SourceExe -or -not (Test-Path $SourceExe)) {
     Write-Error "Could not locate litemark.exe. Run 'npx tauri build --no-bundle' first or pass -SourceExe."
     exit 1
 }
+
+Stop-RunningLiteMarkIfNeeded -ActionLabel "安装"
 
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 $installedMain = Join-Path $InstallDir 'litemark.exe'
@@ -178,6 +256,17 @@ foreach ($ext in $extensions) {
     Set-ItemProperty -Path "$verbKey\command" -Name '(default)' -Value "`"$installedMain`" `"%1`""
 }
 
+# Folder & Folder Background right-click context menu
+foreach ($dirScope in @(
+    @{ Reg = 'Registry::HKEY_CURRENT_USER\Software\Classes\Directory\shell\LiteMark'; Arg = '%1' },
+    @{ Reg = 'Registry::HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\LiteMark'; Arg = '%V' }
+)) {
+    New-Item -Path "$($dirScope.Reg)\command" -Force | Out-Null
+    Set-ItemProperty -Path $dirScope.Reg -Name '(default)' -Value '用 LiteMark 打开工作区'
+    Set-ItemProperty -Path $dirScope.Reg -Name 'Icon' -Value "$installedMain,0"
+    Set-ItemProperty -Path "$($dirScope.Reg)\command" -Name '(default)' -Value "`"$installedMain`" `"$($dirScope.Arg)`""
+}
+
 $capKey = 'Registry::HKEY_CURRENT_USER\Software\LiteMark\Capabilities'
 New-Item -Path "$capKey\FileAssociations" -Force | Out-Null
 Set-ItemProperty -Path $capKey -Name 'ApplicationName' -Value 'LiteMark'
@@ -187,10 +276,11 @@ foreach ($ext in $extensions) {
 }
 Set-ItemProperty -Path 'Registry::HKEY_CURRENT_USER\Software\RegisteredApplications' -Name 'LiteMark' -Value 'Software\LiteMark\Capabilities' -Type String
 
-# Installed Apps (Uninstall) entry
+# Installed Apps (Uninstall) entry (kept separate from Tauri NSIS Uninstall\LiteMark so NSIS never misparses UninstallString)
+Remove-LegacyScriptUninstallKey
 New-Item -Path $uninstallRegKey -Force | Out-Null
 Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayName' -Value 'LiteMark'
-Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayVersion' -Value '0.1.0'
+Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayVersion' -Value '0.5.0'
 Set-ItemProperty -Path $uninstallRegKey -Name 'Publisher' -Value 'LiteMark Contributors'
 Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayIcon' -Value "$installedMain,0"
 Set-ItemProperty -Path $uninstallRegKey -Name 'InstallLocation' -Value $InstallDir

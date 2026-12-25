@@ -34,6 +34,8 @@ export interface LivePreviewDeps {
   onToggleTaskAtLine: (lineZeroBased: number, checked: boolean) => void;
   onOpenLink: (href: string) => void;
   onOpenImageLightbox: (src: string) => void;
+  onExecuteCommand?: (cmdId: string) => void;
+  onCopyTable?: (tableMarkdown: string) => Promise<boolean> | boolean | void;
 }
 
 export interface MultiLineBlockCandidate {
@@ -954,6 +956,13 @@ function rebuildTableGrid(ctrl: TableDomController): void {
   ctrl.toolbarEl.querySelectorAll<HTMLButtonElement>("[data-lp-table-align]").forEach((btn) => {
     btn.classList.toggle("is-active", activeAlign !== null && btn.dataset.lpTableAlign === activeAlign);
   });
+  const dimEl = ctrl.toolbarEl.querySelector<HTMLElement>(".cm-lp-table-dim");
+  if (dimEl) {
+    dimEl.textContent = t("tableWidget.dimBadge", {
+      rows: parsed.rows.length,
+      cols: parsed.alignments.length,
+    });
+  }
 }
 
 class TableEditWidget extends WidgetType {
@@ -961,7 +970,8 @@ class TableEditWidget extends WidgetType {
 
   constructor(
     private raw: string,
-    private startLineZero: number
+    private startLineZero: number,
+    private deps?: LivePreviewDeps
   ) {
     super();
     this.parsed = parseTableAtLine(raw.split("\n"), 0, 0);
@@ -975,6 +985,19 @@ class TableEditWidget extends WidgetType {
     const wrapper = document.createElement("div");
     wrapper.className = "cm-lp-widget cm-lp-table-editor";
     wrapper.dataset.lpTableStart = String(this.startLineZero);
+    if (this.startLineZero === 0) {
+      wrapper.classList.add("is-top-edge");
+    }
+
+    const updateEdgePlacement = () => {
+      const scroller = wrapper.closest(".cm-scroller");
+      if (!scroller) return;
+      const wRect = wrapper.getBoundingClientRect();
+      const sRect = scroller.getBoundingClientRect();
+      wrapper.classList.toggle("is-top-edge", wRect.top - sRect.top < 36);
+    };
+    wrapper.addEventListener("mouseenter", updateEdgePlacement);
+    wrapper.addEventListener("focusin", updateEdgePlacement);
 
     const toolbar = document.createElement("div");
     toolbar.className = "cm-lp-table-toolbar";
@@ -984,23 +1007,27 @@ class TableEditWidget extends WidgetType {
     });
 
     const addBtn = (
-      label: string,
-      title: string,
-      onClick: () => void,
-      alignAttr?: TableAlign
+      svgInner: string,
+      tooltip: string,
+      onClick: (btn: HTMLButtonElement) => void,
+      opts?: { alignAttr?: TableAlign; danger?: boolean; actionId?: string; parent?: HTMLElement }
     ) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "cm-lp-table-act-btn";
-      btn.textContent = label;
-      btn.title = title;
-      if (alignAttr) btn.dataset.lpTableAlign = alignAttr;
+      if (opts?.danger) btn.classList.add("is-danger");
+      btn.innerHTML = `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${svgInner}</svg>`;
+      btn.dataset.tooltip = tooltip;
+      btn.setAttribute("aria-label", tooltip);
+      if (opts?.alignAttr) btn.dataset.lpTableAlign = opts.alignAttr;
+      if (opts?.actionId) btn.dataset.lpTableAct = opts.actionId;
       btn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        onClick();
+        onClick(btn);
       });
-      toolbar.appendChild(btn);
+      (opts?.parent ?? toolbar).appendChild(btn);
+      return btn;
     };
 
     const addSep = () => {
@@ -1051,54 +1078,184 @@ class TableEditWidget extends WidgetType {
       }
     };
 
-    addBtn(t("tableWidget.addRowLabel"), t("tableWidget.addRow"), () =>
-      runAction({ type: "add-row", above: false })
+    const deleteWholeTable = () => {
+      const targetRow = ctrl.activeCell?.row ?? 0;
+      const targetCol = ctrl.activeCell?.col ?? 0;
+      ctrl.activeCell = null;
+      const docOffset = findTableCellDocOffset(
+        ctrl.view.state.doc.toString(),
+        ctrl.startLineZero,
+        targetRow,
+        targetCol
+      );
+      ctrl.view.dispatch({ selection: EditorSelection.cursor(docOffset) });
+      runTableMutation(ctrl.view, { type: "delete-table" });
+    };
+
+    // Group 1: Row operations (insert above, insert below, delete row)
+    addBtn(
+      '<path d="M2.5 3h11M8 13.5V5.5M5.2 8.2L8 5.4l2.8 2.8"/>',
+      t("tableWidget.addRowAbove"),
+      () => runAction({ type: "add-row", above: true }),
+      { actionId: "row-above" }
     );
-    addBtn(t("tableWidget.delRowLabel"), t("tableWidget.delRow"), () =>
-      runAction({ type: "delete-row" })
+    addBtn(
+      '<path d="M2.5 13h11M8 2.5v8M5.2 7.8L8 10.6l2.8-2.8"/>',
+      t("tableWidget.addRow"),
+      () => runAction({ type: "add-row", above: false }),
+      { actionId: "row-below" }
     );
-    addBtn(t("tableWidget.addColLabel"), t("tableWidget.addCol"), () =>
-      runAction({ type: "add-col", left: false })
-    );
-    addBtn(t("tableWidget.delColLabel"), t("tableWidget.delCol"), () =>
-      runAction({ type: "delete-col" })
+    addBtn(
+      '<path d="M3.5 8h9"/>',
+      t("tableWidget.delRow"),
+      () => runAction({ type: "delete-row" }),
+      { actionId: "row-delete" }
     );
     addSep();
+    // Group 2: Column operations (insert left, insert right, delete column)
     addBtn(
-      t("float.colLeftLabel"),
+      '<path d="M3 2.5v11M13.5 8h-8M8.2 5.2L5.4 8l2.8 2.8"/>',
+      t("tableWidget.addColLeft"),
+      () => runAction({ type: "add-col", left: true }),
+      { actionId: "col-left" }
+    );
+    addBtn(
+      '<path d="M13 2.5v11M2.5 8h8M7.8 5.2L10.6 8l-2.8 2.8"/>',
+      t("tableWidget.addCol"),
+      () => runAction({ type: "add-col", left: false }),
+      { actionId: "col-right" }
+    );
+    addBtn(
+      '<circle cx="8" cy="8" r="5.5"/><path d="M5.5 8h5"/>',
+      t("tableWidget.delCol"),
+      () => runAction({ type: "delete-col" }),
+      { actionId: "col-delete" }
+    );
+    addSep();
+    // Group 3: Column alignment
+    addBtn(
+      '<path d="M2.5 4h11M2.5 8h7M2.5 12h9.5"/>',
       t("float.colLeft"),
       () => runAction({ type: "align", align: "left" }),
-      "left"
+      { alignAttr: "left" }
     );
     addBtn(
-      t("float.colCenterLabel"),
+      '<path d="M2.5 4h11M4.5 8h7M3.5 12h9"/>',
       t("float.colCenter"),
       () => runAction({ type: "align", align: "center" }),
-      "center"
+      { alignAttr: "center" }
     );
     addBtn(
-      t("float.colRightLabel"),
+      '<path d="M2.5 4h11M6.5 8h7M4 12h9.5"/>',
       t("float.colRight"),
       () => runAction({ type: "align", align: "right" }),
-      "right"
+      { alignAttr: "right" }
     );
     addSep();
-    addBtn("</>", t("tableWidget.rawSource"), () => {
-      commitTableCellSession(ctrl);
-      ctrl.activeCell = null;
-      const doc = ctrl.view.state.doc;
-      const parsedLatest =
-        parseTableAtLine(doc.toString().split("\n"), ctrl.startLineZero, 0) ?? ctrl.parsed;
-      const from = doc.line(ctrl.startLineZero + 1).from;
-      const to = doc.line(
-        Math.min(doc.lines, ctrl.startLineZero + parsedLatest.endLine - parsedLatest.startLine + 1)
-      ).to;
-      ctrl.view.dispatch({
-        effects: toggleTableRawSourceEffect.of({ from, to }),
-        selection: EditorSelection.cursor(from),
-      });
-      ctrl.view.focus();
-    });
+    // Group 4: Column sorting & Delete table
+    addBtn(
+      '<path d="M4.5 13V3M2.2 5.3L4.5 3l2.3 2.3M9 4.5h4.5M9 8h3.5M9 11.5h2.2"/>',
+      t("tableWidget.sortAsc"),
+      () => runAction({ type: "sort-col", dir: "asc" }),
+      { actionId: "sort-asc" }
+    );
+    addBtn(
+      '<path d="M4.5 3v10M2.2 10.7L4.5 13l2.3-2.3M9 4.5h4.5M9 8h3.5M9 11.5h2.2"/>',
+      t("tableWidget.sortDesc"),
+      () => runAction({ type: "sort-col", dir: "desc" }),
+      { actionId: "sort-desc" }
+    );
+    addSep();
+    addBtn(
+      '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4"/>',
+      t("tableWidget.delTable"),
+      deleteWholeTable,
+      { danger: true, actionId: "table-delete" }
+    );
+
+    const tail = document.createElement("div");
+    tail.className = "cm-lp-table-tail";
+    const dimBadge = document.createElement("span");
+    dimBadge.className = "cm-lp-table-dim";
+    tail.appendChild(dimBadge);
+
+    const copySvg =
+      '<rect x="5" y="4.5" width="8.5" height="9.5" rx="1.5"/><path d="M3.5 11.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/>';
+    const checkSvg = '<path d="M3 8.5l3.2 3.2L13 4.8"/>';
+    addBtn(
+      copySvg,
+      t("tableWidget.copyTable"),
+      async (btn) => {
+        commitTableCellSession(ctrl);
+        const doc = ctrl.view.state.doc;
+        const parsedLatest = parseTableAtLine(doc.toString().split("\n"), ctrl.startLineZero, 0);
+        const tableMd = parsedLatest
+          ? doc
+              .sliceString(
+                doc.line(parsedLatest.startLine + 1).from,
+                doc.line(parsedLatest.endLine + 1).to
+              )
+              .trim()
+          : ctrl.raw;
+        try {
+          if (this.deps?.onCopyTable) {
+            await this.deps.onCopyTable(tableMd);
+          } else {
+            await navigator.clipboard?.writeText(tableMd);
+          }
+          btn.classList.add("is-copied");
+          btn.querySelector("svg")!.innerHTML = checkSvg;
+          window.setTimeout(() => {
+            btn.classList.remove("is-copied");
+            const svg = btn.querySelector("svg");
+            if (svg) svg.innerHTML = copySvg;
+          }, 1200);
+        } catch {
+          // Clipboard failure handled by caller
+        }
+      },
+      { actionId: "copy-table", parent: tail }
+    );
+    addBtn(
+      '<rect x="2.2" y="2.5" width="11.6" height="11" rx="1.5"/><path d="M2.2 6.5h11.6M8 2.5v11M4 9h2.2M9.8 11h2.2"/>',
+      t("tableWidget.alignSettings"),
+      () => {
+        commitTableCellSession(ctrl);
+        const targetRow = ctrl.activeCell?.row ?? 0;
+        const targetCol = ctrl.activeCell?.col ?? 0;
+        const docOffset = findTableCellDocOffset(
+          ctrl.view.state.doc.toString(),
+          ctrl.startLineZero,
+          targetRow,
+          targetCol
+        );
+        ctrl.view.dispatch({ selection: EditorSelection.cursor(docOffset) });
+        this.deps?.onExecuteCommand?.("table:align-matrix");
+      },
+      { actionId: "align-matrix", parent: tail }
+    );
+    addBtn(
+      '<path d="M5 4.5L1.8 8 5 11.5M11 4.5L14.2 8 11 11.5M9 3.5L7 12.5"/>',
+      t("tableWidget.rawSource"),
+      () => {
+        commitTableCellSession(ctrl);
+        ctrl.activeCell = null;
+        const doc = ctrl.view.state.doc;
+        const parsedLatest =
+          parseTableAtLine(doc.toString().split("\n"), ctrl.startLineZero, 0) ?? ctrl.parsed;
+        const from = doc.line(ctrl.startLineZero + 1).from;
+        const to = doc.line(
+          Math.min(doc.lines, ctrl.startLineZero + parsedLatest.endLine - parsedLatest.startLine + 1)
+        ).to;
+        ctrl.view.dispatch({
+          effects: toggleTableRawSourceEffect.of({ from, to }),
+          selection: EditorSelection.cursor(from),
+        });
+        ctrl.view.focus();
+      },
+      { actionId: "raw-source", parent: tail }
+    );
+    toolbar.appendChild(tail);
 
     wrapper.appendChild(toolbar);
     wrapper.appendChild(scrollWrap);
@@ -1316,7 +1473,7 @@ function buildBlockDecorationsFromBlocks(
       const startLineZero = state.doc.lineAt(blk.from).number - 1;
       decos.push(
         Decoration.replace({
-          widget: new TableEditWidget(blk.raw, startLineZero),
+          widget: new TableEditWidget(blk.raw, startLineZero, deps),
           block: true,
         }).range(blk.from, blk.to)
       );

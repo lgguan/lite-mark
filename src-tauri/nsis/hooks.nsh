@@ -1,0 +1,42 @@
+; LiteMark NSIS installer hooks:
+; 1. Detect & prompt to close running `lm.exe` or script-installed instances before install/uninstall.
+; 2. Provision `lm.exe` CLI binary and Explorer folder right-click entries on install, and clean up on uninstall.
+
+!macro NSIS_HOOK_PREINSTALL
+  ${If} ${FileExists} "$INSTDIR\lm.exe"
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\lm.exe" "LiteMark (lm)"
+  ${EndIf}
+
+  ReadEnvStr $0 "LOCALAPPDATA"
+  ${If} $0 != ""
+  ${AndIf} "$INSTDIR" != "$0\Programs\LiteMark"
+    ${If} ${FileExists} "$0\Programs\LiteMark\litemark.exe"
+      !insertmacro CheckIfAppIsRunning "$0\Programs\LiteMark\litemark.exe" "LiteMark"
+    ${EndIf}
+    ${If} ${FileExists} "$0\Programs\LiteMark\lm.exe"
+      !insertmacro CheckIfAppIsRunning "$0\Programs\LiteMark\lm.exe" "LiteMark (lm)"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  CopyFiles /SILENT "$INSTDIR\${MAINBINARYNAME}.exe" "$INSTDIR\lm.exe"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\LiteMark" "" "用 LiteMark 打开工作区"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\LiteMark" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\Directory\shell\LiteMark\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\LiteMark" "" "用 LiteMark 打开工作区"
+  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\LiteMark" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\LiteMark\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%V$\""
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} ${FileExists} "$INSTDIR\lm.exe"
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\lm.exe" "LiteMark (lm)"
+    Delete "$INSTDIR\lm.exe"
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\LiteMark"
+  DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\LiteMark"
+!macroend
