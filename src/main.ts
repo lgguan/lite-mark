@@ -123,10 +123,15 @@ interface ExternalFileChangeEvent {
   removed: boolean;
 }
 
-const SUN_ICON_SVG = `<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M8 12a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm0-1.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Zm5.657-8.157a.75.75 0 0 1 0 1.061l-1.061 1.06a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734l1.06-1.06a.75.75 0 0 1 1.061 0Zm-9.193 9.193a.75.75 0 0 1 0 1.06l-1.06 1.061a.75.75 0 1 1-1.061-1.06l1.06-1.061a.75.75 0 0 1 1.061 0ZM8 0a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0V.75A.75.75 0 0 1 8 0ZM3 8a.75.75 0 0 1-.75.75H.75a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 3 8Zm13 0a.75.75 0 0 1-.75.75h-1.5a.75.75 0 0 1 0-1.5h1.5A.75.75 0 0 1 16 8Zm-8 5a.75.75 0 0 1 .75.75v1.5a.75.75 0 0 1-1.5 0v-1.5A.75.75 0 0 1 8 13Zm3.536-1.464a.75.75 0 0 1 1.06 0l1.061 1.06a.75.75 0 0 1-1.06 1.061l-1.061-1.06a.75.75 0 0 1 0-1.061Zm-9.193-9.193a.75.75 0 0 1 1.06 0l1.061 1.06a.75.75 0 0 1-1.06 1.061l-1.061-1.06a.75.75 0 0 1 0-1.061Z"/></svg>`;
-const MOON_ICON_SVG = `<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M9.598 1.591a.749.749 0 0 1 .785-.175 7.001 7.001 0 1 1-8.967 8.967.75.75 0 0 1 .961-.96 5.5 5.5 0 0 0 7.046-7.046.75.75 0 0 1 .175-.786Zm1.616 1.945a7 7 0 0 1-7.678 7.678 5.499 5.499 0 1 0 7.678-7.678Z"/></svg>`;
-const MAX_ICON_SVG = `<svg viewBox="0 0 12 12" width="10" height="10"><rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>`;
-const RESTORE_ICON_SVG = `<svg viewBox="0 0 12 12" width="10" height="10"><path d="M3.5 3.5V1.5h7v7h-2M1.5 3.5h7v7h-7z" fill="none" stroke="currentColor" stroke-width="1.15"/></svg>`;
+const SUN_ICON_SVG = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 2v1.2M8 12.8V14M2 8h1.2M12.8 8H14M3.75 3.75l.85.85M11.4 11.4l.85.85M12.25 3.75l-.85.85M4.6 11.4l-.85.85"/></svg>`;
+const MOON_ICON_SVG = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.6A5.5 5.5 0 0 1 6.4 2.8a5.5 5.5 0 1 0 6.8 6.8Z"/></svg>`;
+const MAX_ICON_SVG = `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="0.8"/></svg>`;
+const RESTORE_ICON_SVG = `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true"><path d="M4 3.5V2h6v6H8.5M2 4h6v6H2z"/></svg>`;
+const WS_CHEVRON_RIGHT_SVG = `<svg class="ws-entry-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>`;
+const WS_CHEVRON_DOWN_SVG = `<svg class="ws-entry-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>`;
+const WS_FOLDER_ICON_SVG = `<svg class="ws-entry-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3H6l1.5 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5Z"/></svg>`;
+const WS_FILE_ICON_SVG = `<svg class="ws-entry-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V6L9 2Z"/><path d="M9 2v4h4"/></svg>`;
+const TAB_CLOSE_ICON_SVG = `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>`;
 
 class LiteMarkApp {
   private settings: UserSettings = loadUserSettings();
@@ -1890,7 +1895,7 @@ class LiteMarkApp {
           row.className = "ws-entry";
           row.style.paddingLeft = `${8 + depth * 12}px`;
           row.title = entry.path;
-          row.innerHTML = `<span>${expanded ? "▾" : "▸"}</span><span class="ws-entry-label"></span>`;
+          row.innerHTML = `${expanded ? WS_CHEVRON_DOWN_SVG : WS_CHEVRON_RIGHT_SVG}${WS_FOLDER_ICON_SVG}<span class="ws-entry-label"></span>`;
           row.querySelector<HTMLElement>(".ws-entry-label")!.textContent = entry.name;
           row.addEventListener("click", async () => {
             if (this.expandedDirs.has(entry.path)) {
@@ -1926,7 +1931,8 @@ class LiteMarkApp {
 
           if (this.wsRenamingPath === entry.path) {
             const icon = document.createElement("span");
-            icon.textContent = "📄";
+            icon.className = "ws-entry-icon-wrap";
+            icon.innerHTML = WS_FILE_ICON_SVG;
             const input = document.createElement("input");
             input.type = "text";
             input.className = "ws-entry-rename";
@@ -1966,7 +1972,7 @@ class LiteMarkApp {
             continue;
           }
 
-          row.innerHTML = `<span>📄</span><span class="ws-entry-label"></span>`;
+          row.innerHTML = `${WS_FILE_ICON_SVG}<span class="ws-entry-label"></span>`;
           row.querySelector<HTMLElement>(".ws-entry-label")!.textContent = entry.name;
           row.addEventListener("click", () => void this.openFilePath(entry.path));
           row.addEventListener("contextmenu", (e) =>
@@ -2194,7 +2200,7 @@ class LiteMarkApp {
 
       const closeBtn = document.createElement("button");
       closeBtn.className = "tab-close";
-      closeBtn.textContent = "×";
+      closeBtn.innerHTML = TAB_CLOSE_ICON_SVG;
       closeBtn.title = t("tab.close", {
         shortcut: this.settings.shortcuts["file:close"] ?? "Ctrl+W",
       });

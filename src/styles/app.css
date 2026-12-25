@@ -191,10 +191,14 @@ body {
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  padding: 0 3px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
   border-radius: 3px;
-  font-size: 12px;
-  line-height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .tab-close:hover {
@@ -373,14 +377,25 @@ html[data-theme="dark"] .icon-btn.active {
 .toolbar button > *,
 .titlebar-tools button > *,
 .tab-actions button > *,
-.window-controls button > * {
+.window-controls button > *,
+.ws-header-actions button > *,
+.status-icon-btn > * {
   pointer-events: none;
 }
 
+.toolbar button svg,
+.titlebar-tools button svg,
+.tab-actions button svg,
+.window-controls button svg,
+.ws-header-actions button svg,
+.status-icon-btn svg,
+.floating-toolbar button svg {
+  flex-shrink: 0;
+  display: block;
+}
+
 .tb-caret {
-  font-size: 10px;
-  line-height: 1;
-  opacity: 0.85;
+  opacity: 0.78;
 }
 
 .tb-btn:hover,
@@ -899,7 +914,7 @@ html[data-theme="dark"] .icon-btn.active {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
+  width: 22px;
   height: 18px;
   padding: 0;
   border: none;
@@ -1594,6 +1609,18 @@ html[data-theme="dark"] .icon-btn.active {
   background: var(--bg-hover);
   color: var(--accent);
   font-weight: 600;
+}
+.ws-entry-chevron,
+.ws-entry-icon,
+.ws-entry-icon-wrap {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+.ws-entry.active .ws-entry-icon {
+  color: var(--accent);
 }
 .ws-entry-label {
   overflow: hidden;
