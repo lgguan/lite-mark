@@ -93,6 +93,7 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "view:compare", labelKey: "cmd.view:compare" },
   { id: "view:sidebar", labelKey: "cmd.view:sidebar" },
   { id: "view:toc", labelKey: "cmd.view:toc" },
+  { id: "view:focus", labelKey: "cmd.view:focus" },
   { id: "view:theme", labelKey: "cmd.view:theme" },
 ];
 

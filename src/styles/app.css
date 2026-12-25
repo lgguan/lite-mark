@@ -1727,3 +1727,55 @@ html[data-theme="dark"] .icon-btn.active {
   color: var(--text-primary);
   outline: none;
 }
+
+/* Compare Diff Line Highlights */
+.cm-diff-line-add {
+  background-color: rgba(46, 160, 67, 0.14);
+}
+.cm-diff-line-del {
+  background-color: rgba(248, 81, 73, 0.14);
+}
+.cm-diff-line-mod {
+  background-color: rgba(210, 153, 34, 0.15);
+}
+html[data-theme="dark"] .cm-diff-line-add {
+  background-color: rgba(46, 160, 67, 0.22);
+}
+html[data-theme="dark"] .cm-diff-line-del {
+  background-color: rgba(248, 81, 73, 0.22);
+}
+html[data-theme="dark"] .cm-diff-line-mod {
+  background-color: rgba(210, 153, 34, 0.22);
+}
+
+/* Distraction-Free Focus Mode */
+.app-shell.is-focus-mode #titlebar,
+.app-shell.is-focus-mode #toolbar,
+.app-shell.is-focus-mode #folder-sidebar,
+.app-shell.is-focus-mode #ws-resizer,
+.app-shell.is-focus-mode #toc-sidebar,
+.app-shell.is-focus-mode #status-bar {
+  display: none !important;
+}
+
+.focus-exit-pill {
+  position: fixed;
+  top: 8px;
+  right: 14px;
+  z-index: 1400;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+  cursor: pointer;
+  opacity: 0.42;
+  transition: opacity 0.16s ease, color 0.16s ease;
+}
+
+.focus-exit-pill:hover {
+  opacity: 1;
+  color: var(--text-primary);
+}

@@ -11,6 +11,7 @@ import { confirm, message, open as openDialog, save as saveDialog } from "@tauri
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { EditorAppearance, EditorManager, FloatingSelectionInfo } from "./editor/editorManager";
+import { computeLineDiff } from "./editor/diffHighlight";
 import {
   flushActiveTableCell,
   focusTableCell,
@@ -155,6 +156,11 @@ class LiteMarkApp {
   private comparePreview!: PreviewRenderer;
   private isSwappingCompare = false;
   private compareWidthPct = 50;
+  private compareDiffTimer: number | null = null;
+  private focusMode = false;
+
+  private elApp = document.getElementById("app")!;
+  private elFocusExitPill = document.getElementById("focus-exit-pill")!;
 
   private previewTimer: number | null = null;
   private draftTimers = new Map<string, number>();
@@ -290,6 +296,9 @@ class LiteMarkApp {
         ) {
           void this.comparePreview.render(text, tab.filePath, this.activeTheme);
         }
+        if (this.compareActive) {
+          this.scheduleCompareDiffUpdate();
+        }
       },
       onCursorChanged: (line, col) => {
         if (this.isSwappingTab) return;
@@ -375,6 +384,9 @@ class LiteMarkApp {
             this.renderTabBar();
           }
           this.scheduleDraftSave(rTab);
+          if (this.compareActive) {
+            this.scheduleCompareDiffUpdate();
+          }
         },
         onCursorChanged: () => {},
         onPasteImage: () => {},
@@ -665,14 +677,61 @@ class LiteMarkApp {
       this.applyViewMode(this.compareLeftMode);
       this.populateCompareSelect();
       this.renderCompareRightPane();
+      this.scheduleCompareDiffUpdate(true);
     } else {
       this.flushMountedCompareEditor();
       this.elPrimaryWrap.style.flex = "";
       this.elComparePane.style.flex = "";
       const active = this.store.getActiveTab();
       this.applyViewMode(active?.viewMode ?? this.settings.defaultNewViewMode);
+      this.scheduleCompareDiffUpdate(true);
     }
     this.applyTocVisibility();
+  }
+
+  private scheduleCompareDiffUpdate(immediate = false): void {
+    if (this.compareDiffTimer !== null) {
+      window.clearTimeout(this.compareDiffTimer);
+      this.compareDiffTimer = null;
+    }
+    if (!this.compareActive) {
+      this.editor.setDiffLineHighlights(new Map());
+      this.compareEditor.setDiffLineHighlights(new Map());
+      return;
+    }
+    const run = () => {
+      this.compareDiffTimer = null;
+      if (!this.compareActive) return;
+      const lTab = this.store.getActiveTab();
+      const rTab = this.store.tabs.find((t) => t.id === this.compareRightTabId) ?? null;
+      if (!lTab || !rTab) {
+        this.editor.setDiffLineHighlights(new Map());
+        this.compareEditor.setDiffLineHighlights(new Map());
+        return;
+      }
+      const diff = computeLineDiff(this.getTabText(lTab), this.getTabText(rTab));
+      this.editor.setDiffLineHighlights(
+        this.compareLeftMode === "editor" ? diff.leftLines : new Map()
+      );
+      if (this.compareRightMode === "editor" && this.mountedCompareTabId) {
+        this.compareEditor.setDiffLineHighlights(diff.rightLines);
+      } else {
+        this.compareEditor.setDiffLineHighlights(new Map());
+      }
+    };
+    if (immediate) {
+      run();
+    } else {
+      this.compareDiffTimer = window.setTimeout(run, 180);
+    }
+  }
+
+  private toggleFocusMode(force?: boolean): void {
+    const next = force !== undefined ? force : !this.focusMode;
+    this.focusMode = next;
+    this.elApp.classList.toggle("is-focus-mode", next);
+    this.elFocusExitPill.classList.toggle("hidden", !next);
+    this.refreshLayout();
   }
 
   private populateCompareSelect(): void {
@@ -746,6 +805,7 @@ class LiteMarkApp {
       const text = this.getTabText(rTab);
       void this.comparePreview.render(text, rTab.filePath, this.activeTheme);
     }
+    this.scheduleCompareDiffUpdate(true);
   }
 
   private persistSession(): void {
@@ -866,6 +926,7 @@ class LiteMarkApp {
       this.populateCompareSelect();
       this.applyViewMode(this.compareLeftMode);
       this.renderCompareRightPane();
+      this.scheduleCompareDiffUpdate(true);
     } else {
       this.applyViewMode(next.viewMode);
     }
@@ -1661,12 +1722,14 @@ class LiteMarkApp {
     try {
       const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath });
       this.dirCache.set(dirPath, entries);
+      void invoke("watch_workspace_dir", { dirPath });
     } catch (err) {
       if (!quiet) {
         await message(String(err), { title: "LiteMark", kind: "error" });
       }
       this.workspaceDir = null;
       localStorage.removeItem("litemark:workspaceDir");
+      void invoke("unwatch_workspace_dir");
     }
     this.renderWorkspaceTree();
   }
@@ -2679,6 +2742,9 @@ class LiteMarkApp {
         saveUserSettings(this.settings);
         this.applyTocVisibility();
         break;
+      case "view:focus":
+        this.toggleFocusMode();
+        break;
       case "view:theme": {
         const nextTheme: ThemePreference = this.activeTheme === "dark" ? "light" : "dark";
         this.settings.themePreference = nextTheme;
@@ -3140,6 +3206,10 @@ class LiteMarkApp {
       this.elLightbox.classList.add("hidden");
     });
 
+    this.elFocusExitPill.addEventListener("click", () => {
+      this.toggleFocusMode(false);
+    });
+
     this.setupToolbarTooltips();
 
     window.addEventListener("beforeunload", () => {
@@ -3160,6 +3230,19 @@ class LiteMarkApp {
         if (e.key === "F1") {
           e.preventDefault();
           this.palette.open();
+          return;
+        }
+
+        if (
+          e.key === "Escape" &&
+          this.focusMode &&
+          !this.contextMenu.isOpen() &&
+          !document.querySelector(".modal-overlay:not(.hidden)") &&
+          !document.querySelector(".cm-search") &&
+          !document.querySelector(".cm-slash-menu:not(.hidden)")
+        ) {
+          e.preventDefault();
+          this.toggleFocusMode(false);
           return;
         }
 
@@ -3299,6 +3382,30 @@ class LiteMarkApp {
       }
     });
 
+    await listen<string>("workspace-entries-changed", (event) => {
+      if (!this.workspaceDir) return;
+      const changedDir = event.payload;
+      const normChanged = changedDir.replace(/\\/g, "/").toLowerCase();
+      const normRoot = this.workspaceDir.replace(/\\/g, "/").toLowerCase();
+      if (normChanged !== normRoot && !normChanged.startsWith(`${normRoot}/`)) return;
+
+      const matchKey =
+        Array.from(this.expandedDirs).find(
+          (d) => d.replace(/\\/g, "/").toLowerCase() === normChanged
+        ) ?? (normChanged === normRoot ? this.workspaceDir : null);
+
+      this.dirCache.delete(changedDir);
+      if (matchKey) {
+        this.dirCache.delete(matchKey);
+        void invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath: matchKey })
+          .then((entries) => {
+            this.dirCache.set(matchKey, entries);
+            this.renderWorkspaceTree();
+          })
+          .catch(() => {});
+      }
+    });
+
     const win = getCurrentWindow();
     await win.onResized(() => {
       void this.updateMaximizeButtonIcon();
@@ -3338,14 +3445,19 @@ class LiteMarkApp {
       }
     });
 
-    // Tauri native drag-and-drop for Markdown files & local images
-    await win.onDragDropEvent((event) => {
+    // Tauri native drag-and-drop for Markdown files, local images, & workspace folders
+    await win.onDragDropEvent(async (event) => {
       if (event.payload.type === "drop") {
         for (const p of event.payload.paths) {
           if (/\.(md|markdown|mdown|txt)$/i.test(p)) {
             void this.openFilePath(p);
           } else if (/\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(p)) {
             void this.handleDroppedImage(p);
+          } else {
+            const isDir = await invoke<boolean>("is_directory", { path: p }).catch(() => false);
+            if (isDir) {
+              await this.openWorkspaceFolder(p);
+            }
           }
         }
       }

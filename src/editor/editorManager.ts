@@ -30,6 +30,11 @@ import { t } from "../i18n";
 import { toCodeMirrorKey } from "../state/settingsStore";
 import { CommandItem, getSlashCommands } from "../ui/commandPalette";
 import {
+  DiffLineKind,
+  createDiffHighlightExtension,
+  setDiffLinesEffect,
+} from "./diffHighlight";
+import {
   createLivePreviewExtension,
   refreshLivePreviewEffect,
 } from "./livePreview";
@@ -244,6 +249,7 @@ export class EditorManager {
       bracketMatching(),
       highlightActiveLine(),
       highlightSelectionMatches(),
+      createDiffHighlightExtension(),
       search({ top: true }),
       this.wrapCompartment.of(appearance.lineWrapping ? EditorView.lineWrapping : []),
       this.fontCompartment.of(
@@ -518,6 +524,12 @@ export class EditorManager {
     if (current === nextText) return;
     this.view.dispatch({
       changes: { from: 0, to: current.length, insert: nextText },
+    });
+  }
+
+  public setDiffLineHighlights(lines: Map<number, DiffLineKind>): void {
+    this.view.dispatch({
+      effects: setDiffLinesEffect.of(lines),
     });
   }
 

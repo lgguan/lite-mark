@@ -44,6 +44,7 @@ export const SHORTCUT_ACTIONS: ShortcutActionMeta[] = [
   { id: "view:compare", labelKey: "cmd.view:compare", scope: "global", defaultKey: "Ctrl+\\" },
   { id: "view:sidebar", labelKey: "cmd.view:sidebar", scope: "global", defaultKey: "Ctrl+Shift+B" },
   { id: "view:toc", labelKey: "cmd.view:toc", scope: "global", defaultKey: "Ctrl+Shift+O" },
+  { id: "view:focus", labelKey: "cmd.view:focus", scope: "global", defaultKey: "F11" },
   { id: "fmt:bold", labelKey: "cmd.fmt:bold", scope: "editor", defaultKey: "Ctrl+B" },
   { id: "fmt:italic", labelKey: "cmd.fmt:italic", scope: "editor", defaultKey: "Ctrl+I" },
   { id: "fmt:highlight", labelKey: "cmd.fmt:highlight", scope: "editor", defaultKey: "Ctrl+Shift+H" },

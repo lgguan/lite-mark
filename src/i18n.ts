@@ -452,7 +452,9 @@ const zhCN = {
   "cmd.view:compare": "视图：开启 / 关闭双文件分屏对比",
   "cmd.view:sidebar": "视图：展开 / 折叠左侧文件工作区",
   "cmd.view:toc": "视图：展开 / 折叠章节导航",
+  "cmd.view:focus": "视图：切换专注写作模式 (F11)",
   "cmd.view:theme": "外观：切换浅色/深色主题",
+  "focus.exitHint": "专注模式 · 按 F11 / Esc 或点击退出",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;
@@ -908,7 +910,9 @@ const enUS: Record<I18nKey, string> = {
   "cmd.view:compare": "View: Toggle Compare Mode",
   "cmd.view:sidebar": "View: Toggle Left Workspace Sidebar",
   "cmd.view:toc": "View: Toggle Outline",
+  "cmd.view:focus": "View: Toggle Focus Mode (F11)",
   "cmd.view:theme": "Theme: Toggle Light / Dark",
+  "focus.exitHint": "Focus Mode · Press F11 / Esc or click to exit",
 };
 
 const DICTS: Record<LocaleCode, Record<I18nKey, string>> = {

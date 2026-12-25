@@ -280,7 +280,7 @@ Set-ItemProperty -Path 'Registry::HKEY_CURRENT_USER\Software\RegisteredApplicati
 Remove-LegacyScriptUninstallKey
 New-Item -Path $uninstallRegKey -Force | Out-Null
 Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayName' -Value 'LiteMark'
-Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayVersion' -Value '0.5.0'
+Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayVersion' -Value '0.6.0'
 Set-ItemProperty -Path $uninstallRegKey -Name 'Publisher' -Value 'LiteMark Contributors'
 Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayIcon' -Value "$installedMain,0"
 Set-ItemProperty -Path $uninstallRegKey -Name 'InstallLocation' -Value $InstallDir

@@ -221,6 +221,29 @@ pub fn unwatch_markdown_file(path: String, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+pub fn watch_workspace_dir(dir_path: String, state: State<'_, AppState>) {
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(w) = guard.as_ref() {
+            w.watch_workspace(Path::new(&dir_path));
+        }
+    }
+}
+
+#[tauri::command]
+pub fn unwatch_workspace_dir(state: State<'_, AppState>) {
+    if let Ok(guard) = state.watcher.lock() {
+        if let Some(w) = guard.as_ref() {
+            w.unwatch_workspace();
+        }
+    }
+}
+
+#[tauri::command]
+pub fn is_directory(path: String) -> bool {
+    Path::new(&path).is_dir()
+}
+
+#[tauri::command]
 pub fn rename_markdown_file(
     old_path: String,
     new_path: String,
