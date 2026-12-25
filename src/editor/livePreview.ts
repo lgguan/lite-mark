@@ -1360,6 +1360,33 @@ class ImageWidget extends WidgetType {
   }
 }
 
+class EmbeddedImageDefWidget extends WidgetType {
+  constructor(private id: string) {
+    super();
+  }
+
+  eq(other: EmbeddedImageDefWidget): boolean {
+    return other.id === this.id;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const chip = document.createElement("span");
+    chip.className = "cm-lp-img-def";
+    chip.textContent = t("lp.embeddedImageDef", { id: this.id });
+    chip.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const pos = Math.min(view.posAtDOM(chip), view.state.doc.length);
+      view.dispatch({ selection: EditorSelection.cursor(pos) });
+      view.focus();
+    });
+    return chip;
+  }
+
+  ignoreEvent(event: Event): boolean {
+    return event.type === "mousedown";
+  }
+}
+
 class TocBlockWidget extends WidgetType {
   private signature: string;
 
@@ -1429,8 +1456,34 @@ class TocBlockWidget extends WidgetType {
 
 interface BlockCacheState {
   blocks: MultiLineBlockCandidate[];
+  refImages: Map<string, string>;
   mask: string;
   decorations: DecorationSet;
+}
+
+function extractRefImageDefinitions(doc: EditorView["state"]["doc"]): Map<string, string> {
+  const map = new Map<string, string>();
+  let fence: { ch: string; len: number } | null = null;
+  for (let ln = 1; ln <= doc.lines; ln++) {
+    const text = doc.line(ln).text;
+    const trimmed = text.trimStart();
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const ch = fenceMatch[1][0];
+      const len = fenceMatch[1].length;
+      if (!fence) fence = { ch, len };
+      else if (fence.ch === ch && len >= fence.len) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const defMatch = text.match(/^\[([^\]]+)\]:\s*(?:<([^>\s]+)>|(\S+))/);
+    if (defMatch) {
+      const id = defMatch[1].trim().toLowerCase();
+      const url = defMatch[2] ?? defMatch[3] ?? "";
+      if (id && url) map.set(id, url);
+    }
+  }
+  return map;
 }
 
 function computeBlockMask(
@@ -1510,9 +1563,11 @@ function buildBlockDecorationsFromBlocks(
 
 function buildBlockCache(state: EditorView["state"], deps: LivePreviewDeps): BlockCacheState {
   const blocks = findMultiLineBlocks(state);
+  const refImages = extractRefImageDefinitions(state.doc);
   const rawTableRange = state.field(rawSourceTablePosField, false) ?? null;
   return {
     blocks,
+    refImages,
     mask: computeBlockMask(state, blocks, rawTableRange),
     decorations: buildBlockDecorationsFromBlocks(state, blocks, deps, rawTableRange),
   };
@@ -1520,9 +1575,11 @@ function buildBlockCache(state: EditorView["state"], deps: LivePreviewDeps): Blo
 
 function buildViewportInlineDecorations(
   view: EditorView,
-  blockDecos: DecorationSet,
+  blockState: BlockCacheState,
   deps: LivePreviewDeps
 ): DecorationSet {
+  const blockDecos = blockState.decorations;
+  const refImages = blockState.refImages;
   const state = view.state;
   const doc = state.doc;
   const sel = state.selection;
@@ -1682,19 +1739,37 @@ function buildViewportInlineDecorations(
         } else if (node.name === "Image") {
           if (!selectionOverlapsRange(sel, node.from, node.to)) {
             const raw = doc.sliceString(node.from, node.to);
-            const m = !raw.includes("\n")
+            const inlineMatch = !raw.includes("\n")
               ? raw.match(/^!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)$/)
               : null;
-            if (m) {
-              const rawSrc = m[2] ?? m[3] ?? "";
+            if (inlineMatch) {
+              const rawSrc = inlineMatch[2] ?? inlineMatch[3] ?? "";
               const resolved = resolveMarkdownImageSrc(rawSrc, docPath);
               addReplace(
                 node.from,
                 node.to,
                 Decoration.replace({
-                  widget: new ImageWidget(rawSrc, m[1], resolved, deps.onOpenImageLightbox),
+                  widget: new ImageWidget(rawSrc, inlineMatch[1], resolved, deps.onOpenImageLightbox),
                 })
               );
+            } else {
+              const refMatch = !raw.includes("\n")
+                ? raw.match(/^!\[([^\]]*)\]\[([^\]]*)\]$/)
+                : null;
+              if (refMatch) {
+                const refKey = (refMatch[2] || refMatch[1]).trim().toLowerCase();
+                const refUrl = refImages.get(refKey);
+                if (refUrl) {
+                  const resolved = resolveMarkdownImageSrc(refUrl, docPath);
+                  addReplace(
+                    node.from,
+                    node.to,
+                    Decoration.replace({
+                      widget: new ImageWidget(refUrl, refMatch[1], resolved, deps.onOpenImageLightbox),
+                    })
+                  );
+                }
+              }
             }
           }
           return false;
@@ -1720,6 +1795,16 @@ function buildViewportInlineDecorations(
             Decoration.replace({ widget: new FootnoteDefWidget(fnDefMatch[2]) })
           );
         }
+      }
+
+      const imgDefMatch = line.text.match(/^\[([^\]]+)\]:\s*data:image\//i);
+      if (imgDefMatch && !selectionOverlapsLines(sel, doc, line.from, line.to)) {
+        addReplace(
+          line.from,
+          line.to,
+          Decoration.replace({ widget: new EmbeddedImageDefWidget(imgDefMatch[1]) })
+        );
+        continue;
       }
 
       const lineCodeSpans = codeSpans.filter((s) => rangesOverlap(s.from, s.to, line.from, line.to));
@@ -1795,6 +1880,7 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
             from: tr.changes.mapPos(b.from, 1),
             to: tr.changes.mapPos(b.to, -1),
           })),
+          refImages: prev.refImages,
           mask: prev.mask,
           decorations: prev.decorations.map(tr.changes),
         };
@@ -1813,6 +1899,7 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
         }
         return {
           blocks: prev.blocks,
+          refImages: prev.refImages,
           mask: nextMask,
           decorations: buildBlockDecorationsFromBlocks(tr.state, prev.blocks, deps, rawTableRange),
         };
@@ -1829,7 +1916,7 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
       constructor(view: EditorView) {
         this.decorations = buildViewportInlineDecorations(
           view,
-          view.state.field(blockField).decorations,
+          view.state.field(blockField),
           deps
         );
       }
@@ -1855,7 +1942,7 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
           this.wasComposing = false;
           this.decorations = buildViewportInlineDecorations(
             update.view,
-            update.state.field(blockField).decorations,
+            update.view.state.field(blockField),
             deps
           );
         }

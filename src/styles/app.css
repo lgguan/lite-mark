@@ -1779,3 +1779,56 @@ html[data-theme="dark"] .cm-diff-line-mod {
   opacity: 1;
   color: var(--text-primary);
 }
+
+.cm-lp-img-def {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+@media print {
+  html,
+  body,
+  .app-shell,
+  #workspace,
+  #primary-pane-wrap {
+    height: auto !important;
+    overflow: visible !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #1f2328 !important;
+  }
+  #titlebar,
+  #toolbar,
+  #folder-sidebar,
+  #ws-resizer,
+  #toc-sidebar,
+  #editor-pane,
+  #split-resizer,
+  #compare-pane,
+  #compare-resizer,
+  #compare-left-bar,
+  #external-banner,
+  #status-bar,
+  #focus-exit-pill,
+  #floating-toolbar,
+  .modal-overlay,
+  .lightbox,
+  .lm-context-menu,
+  .lm-tooltip {
+    display: none !important;
+  }
+  #preview-pane {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+}

@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
-use crate::commands::file_ops::resolve_data_dir;
+use crate::commands::file_ops::{resolve_data_dir, unique_file_path};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +45,214 @@ pub struct PngExportOptions {
 pub struct ExportResult {
     pub output_path: String,
     pub bytes_written: usize,
+}
+
+fn find_closing_bracket_inline(line: &str, start_after_open: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = start_after_open;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b']' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_inline_md_link_dest(after_paren: &str) -> Option<(String, usize)> {
+    let trimmed = after_paren.trim_start();
+    let lead_ws = after_paren.len() - trimmed.len();
+    if let Some(rest) = trimmed.strip_prefix('<') {
+        let end_angle = rest.find('>')?;
+        let dest = rest[..end_angle].trim().to_string();
+        let after_angle = &rest[end_angle + 1..];
+        let close_paren = after_angle.find(')')?;
+        return Some((dest, lead_ws + 1 + end_angle + 1 + close_paren + 1));
+    }
+
+    let bytes = trimmed.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                if depth == 0 {
+                    let dest = trimmed[..i].trim().to_string();
+                    return Some((dest, lead_ws + i + 1));
+                }
+                depth -= 1;
+            }
+            b' ' | b'\t' if depth == 0 => {
+                let dest = trimmed[..i].to_string();
+                let close_paren = trimmed[i..].find(')')?;
+                return Some((dest, lead_ws + i + close_paren + 1));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+pub fn build_portable_markdown(
+    markdown: &str,
+    doc_path: Option<&str>,
+    output_path: &Path,
+    inline_base64: bool,
+) -> Result<(String, usize), String> {
+    let doc_dir = doc_path.and_then(|p| Path::new(p).parent());
+    let out_parent = output_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let assets_out_dir = out_parent.join("assets");
+
+    let mut path_to_ref: std::collections::HashMap<PathBuf, String> =
+        std::collections::HashMap::new();
+    let mut ref_defs: Vec<(String, String)> = Vec::new();
+    let mut copied_paths: std::collections::HashMap<PathBuf, String> =
+        std::collections::HashMap::new();
+    let mut copied_count = 0usize;
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut in_fence: Option<(char, usize)> = None;
+
+    for raw_line in markdown.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = line.trim_start();
+
+        if let Some(fence_ch) = trimmed.chars().next().filter(|c| *c == '`' || *c == '~') {
+            let count = trimmed.chars().take_while(|c| *c == fence_ch).count();
+            if count >= 3 {
+                if let Some((open_ch, open_len)) = in_fence {
+                    if open_ch == fence_ch && count >= open_len {
+                        in_fence = None;
+                    }
+                } else {
+                    in_fence = Some((fence_ch, count));
+                }
+                out_lines.push(line.to_string());
+                continue;
+            }
+        }
+        if in_fence.is_some() {
+            out_lines.push(line.to_string());
+            continue;
+        }
+
+        let mut rebuilt = String::with_capacity(line.len());
+        let mut cursor = 0usize;
+        while let Some(rel_idx) = line[cursor..].find("![") {
+            let bang_idx = cursor + rel_idx;
+            rebuilt.push_str(&line[cursor..bang_idx]);
+            if let Some(close_bracket) = find_closing_bracket_inline(line, bang_idx + 2) {
+                if line.as_bytes().get(close_bracket + 1) == Some(&b'(') {
+                    if let Some((dest, consumed)) =
+                        parse_inline_md_link_dest(&line[close_bracket + 2..])
+                    {
+                        let full_end = close_bracket + 2 + consumed;
+                        let alt = &line[bang_idx + 2..close_bracket];
+                        if let Some(local_path) = resolve_local_image_path(&dest, doc_dir) {
+                            let canon = fs::canonicalize(&local_path)
+                                .unwrap_or_else(|_| local_path.clone());
+                            if inline_base64 {
+                                let ref_id = if let Some(existing) = path_to_ref.get(&canon) {
+                                    existing.clone()
+                                } else if let Ok(bytes) = fs::read(&local_path) {
+                                    let id = format!("lm-img-{}", ref_defs.len() + 1);
+                                    let mime = mime_from_ext(&local_path);
+                                    let b64 = STANDARD.encode(bytes);
+                                    ref_defs.push((id.clone(), format!("data:{mime};base64,{b64}")));
+                                    path_to_ref.insert(canon, id.clone());
+                                    copied_count += 1;
+                                    id
+                                } else {
+                                    String::new()
+                                };
+                                if !ref_id.is_empty() {
+                                    rebuilt.push_str(&format!("![{alt}][{ref_id}]"));
+                                    cursor = full_end;
+                                    continue;
+                                }
+                            } else {
+                                let rel_asset = if let Some(existing) = copied_paths.get(&canon) {
+                                    existing.clone()
+                                } else {
+                                    fs::create_dir_all(&assets_out_dir)
+                                        .map_err(|e| format!("创建资源目录失败: {e}"))?;
+                                    let fname = local_path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("image.png");
+                                    let target_asset = unique_file_path(&assets_out_dir, fname);
+                                    fs::copy(&local_path, &target_asset)
+                                        .map_err(|e| format!("复制图片失败: {e}"))?;
+                                    let final_name = target_asset
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or(fname);
+                                    let rel = format!("./assets/{final_name}");
+                                    copied_paths.insert(canon, rel.clone());
+                                    copied_count += 1;
+                                    rel
+                                };
+                                let formatted_dest = if rel_asset.contains(' ') {
+                                    format!("<{rel_asset}>")
+                                } else {
+                                    rel_asset
+                                };
+                                rebuilt.push_str(&format!("![{alt}]({formatted_dest})"));
+                                cursor = full_end;
+                                continue;
+                            }
+                        }
+                        rebuilt.push_str(&line[bang_idx..full_end]);
+                        cursor = full_end;
+                        continue;
+                    }
+                }
+            }
+            rebuilt.push_str("![");
+            cursor = bang_idx + 2;
+        }
+        rebuilt.push_str(&line[cursor..]);
+        out_lines.push(rebuilt);
+    }
+
+    let mut result = out_lines.join("\n");
+    if inline_base64 && !ref_defs.is_empty() {
+        result.push_str("\n\n<!-- LiteMark Embedded Images -->\n");
+        for (id, data_uri) in &ref_defs {
+            result.push_str(&format!("[{id}]: {data_uri}\n"));
+        }
+    }
+    Ok((result, copied_count))
+}
+
+#[tauri::command]
+pub fn export_markdown_portable(
+    output_path: String,
+    markdown: String,
+    doc_path: Option<String>,
+    inline_base64: bool,
+) -> Result<ExportResult, String> {
+    let out_p = PathBuf::from(&output_path);
+    if let Some(parent) = out_p.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    let (content, _) = build_portable_markdown(&markdown, doc_path.as_deref(), &out_p, inline_base64)?;
+    let bytes = content.into_bytes();
+    let bytes_written = bytes.len();
+    fs::write(&out_p, &bytes).map_err(|e| format!("写入 Markdown 失败: {e}"))?;
+    Ok(ExportResult {
+        output_path,
+        bytes_written,
+    })
 }
 
 fn escape_html_text(input: &str) -> String {
@@ -880,6 +1088,38 @@ mod tests {
         let asset_html = format!(r#"<p><img src="http://asset.localhost/{encoded}"></p>"#);
         let rewritten = rewrite_html_images(&asset_html, None, true);
         assert!(rewritten.contains("data:image/png;base64,"));
+
+        let md_src = format!(
+            "# Title\n\n![first](assets/dot.png)\n\n![second](<assets/my shot.png>)\n\n```md\n![ignore](assets/dot.png)\n```\n"
+        );
+        let single_out = dir.join("single.md");
+        let (single_md, embedded_cnt) = build_portable_markdown(
+            &md_src,
+            Some(&doc.to_string_lossy()),
+            &single_out,
+            true,
+        )
+        .unwrap();
+        assert_eq!(embedded_cnt, 2);
+        assert!(single_md.contains("![first][lm-img-1]"));
+        assert!(single_md.contains("![second][lm-img-2]"));
+        assert!(single_md.contains("[lm-img-1]: data:image/png;base64,"));
+        assert!(single_md.contains("![ignore](assets/dot.png)"));
+
+        let bundle_dir = dir.join("bundle");
+        fs::create_dir_all(&bundle_dir).unwrap();
+        let bundle_out = bundle_dir.join("out.md");
+        let (bundle_md, copied_cnt) = build_portable_markdown(
+            &md_src,
+            Some(&doc.to_string_lossy()),
+            &bundle_out,
+            false,
+        )
+        .unwrap();
+        assert_eq!(copied_cnt, 2);
+        assert!(bundle_md.contains("![first](./assets/dot.png)"));
+        assert!(bundle_md.contains("![second](<./assets/my shot.png>)"));
+        assert!(bundle_dir.join("assets").join("dot.png").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

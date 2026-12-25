@@ -3,6 +3,7 @@ import { PreviewRenderer } from "../src/preview/previewRenderer";
 import {
   SHORTCUT_ACTIONS,
   buildDefaultShortcuts,
+  defaultSettings,
   matchesKeyboardShortcut,
   shortcutFromKeyboardEvent,
   toCodeMirrorKey,
@@ -35,6 +36,9 @@ describe("settingsStore shortcuts", () => {
     expect(defaults["app:quick-open"]).toBe("Ctrl+P");
     expect(defaults["edit:find-in-workspace"]).toBe("Ctrl+Shift+F");
     expect(SHORTCUT_ACTIONS.some((a) => a.id === "view:sidebar" && a.scope === "global")).toBe(true);
+    const baseSettings = defaultSettings();
+    expect(baseSettings.defaultNewViewMode).toBe("wysiwyg");
+    expect(baseSettings.defaultOpenViewMode).toBe("wysiwyg");
   });
 });
 

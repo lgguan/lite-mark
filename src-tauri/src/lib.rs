@@ -3,18 +3,20 @@ pub mod commands;
 pub mod watcher;
 pub mod window_state;
 
+use std::io::{IsTerminal, Read};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Emitter, LogicalSize, Manager, Size, WindowEvent};
 
 use cli::{parse_cli_args, print_to_parent_console, CliLaunchAction, CLI_HELP_TEXT};
-use commands::export::{export_html, export_pdf, export_png};
+use commands::export::{export_html, export_markdown_portable, export_pdf, export_png};
 use commands::file_ops::{
-    cleanup_unused_images, clear_draft, create_workspace_folder, ensure_lm_executable,
-    is_directory, list_workspace_entries, list_workspace_files_recursive, load_drafts, move_to_trash,
-    prune_drafts, read_markdown_file, rename_markdown_file, reveal_in_explorer, save_draft,
-    save_image_asset, save_image_from_path, search_workspace_text, unwatch_markdown_file,
-    unwatch_workspace_dir, watch_markdown_file, watch_workspace_dir, write_markdown_file,
+    cleanup_unused_images, clear_draft, create_workspace_folder, decode_markdown_bytes,
+    ensure_lm_executable, is_directory, list_workspace_entries, list_workspace_files_recursive,
+    load_drafts, move_to_trash, prune_drafts, read_markdown_file, rename_markdown_file,
+    resolve_data_dir, reveal_in_explorer, save_draft, save_image_asset, save_image_from_path,
+    search_workspace_text, unwatch_markdown_file, unwatch_workspace_dir, watch_markdown_file,
+    watch_workspace_dir, write_markdown_file,
 };
 use watcher::FileWatcherManager;
 use window_state::{
@@ -69,10 +71,29 @@ fn persist_window_state_if_needed(app_handle: &tauri::AppHandle, force: bool) {
     }
 }
 
+fn pending_stdin_handoff_path() -> std::path::PathBuf {
+    resolve_data_dir().join("pending_stdin.txt")
+}
+
+fn read_piped_stdin_text() -> Option<String> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return None;
+    }
+    const MAX_STDIN_BYTES: u64 = 16 * 1024 * 1024;
+    let mut buf = Vec::new();
+    let mut handle = stdin.take(MAX_STDIN_BYTES);
+    if handle.read_to_end(&mut buf).is_err() || buf.is_empty() {
+        return None;
+    }
+    let (decoded, _, _) = decode_markdown_bytes(&buf);
+    Some(decoded)
+}
+
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let initial_action = parse_cli_args(&args, &cwd);
+    let mut initial_action = parse_cli_args(&args, &cwd);
 
     if initial_action.show_help {
         print_to_parent_console(CLI_HELP_TEXT);
@@ -81,6 +102,13 @@ pub fn run() {
     if initial_action.show_version {
         print_to_parent_console(&format!("LiteMark {}", env!("CARGO_PKG_VERSION")));
         return;
+    }
+
+    if initial_action.read_stdin {
+        if let Some(text) = read_piped_stdin_text() {
+            let _ = std::fs::write(pending_stdin_handoff_path(), text.as_bytes());
+            initial_action.stdin_content = Some(text);
+        }
     }
 
     let app_state = AppState {
@@ -94,7 +122,15 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd_str| {
-            let action = parse_cli_args(&argv, std::path::Path::new(&cwd_str));
+            let mut action = parse_cli_args(&argv, std::path::Path::new(&cwd_str));
+            if action.read_stdin {
+                let handoff = pending_stdin_handoff_path();
+                if let Ok(bytes) = std::fs::read(&handoff) {
+                    let _ = std::fs::remove_file(&handoff);
+                    let (text, _, _) = decode_markdown_bytes(&bytes);
+                    action.stdin_content = Some(text);
+                }
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
@@ -104,6 +140,7 @@ pub fn run() {
         }))
         .manage(app_state)
         .setup(|app| {
+            let _ = std::fs::remove_file(pending_stdin_handoff_path());
             let watcher_mgr = FileWatcherManager::new(app.handle().clone());
             let state = app.state::<AppState>();
             if let Ok(mut guard) = state.watcher.lock() {
@@ -220,6 +257,7 @@ pub fn run() {
             move_to_trash,
             cleanup_unused_images,
             export_html,
+            export_markdown_portable,
             export_pdf,
             export_png,
         ])

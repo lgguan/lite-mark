@@ -74,10 +74,12 @@
               <span class="tb-caret">▾</span>
             </button>
             <div id="export-menu" class="dropdown-menu hidden">
+              <button data-cmd="export:markdown" data-i18n="toolbar.exportMd">导出单文件 Markdown（含图）...</button>
               <button data-cmd="export:html" data-i18n="toolbar.exportHtml">导出单文件 HTML...</button>
               <button data-cmd="export:pdf" data-i18n="toolbar.exportPdf">导出矢量 PDF...</button>
               <button data-cmd="export:png" data-i18n="toolbar.exportPng">导出长图 PNG...</button>
               <hr />
+              <button data-cmd="export:print" data-i18n="toolbar.print">打印文档...</button>
               <button data-cmd="edit:copy-rich-text" data-i18n="toolbar.copyRichText">复制为富文本（带样式）</button>
             </div>
           </div>
@@ -449,7 +451,7 @@
             <span data-i18n="settings.openView">打开已有文档默认视图</span>
             <select id="set-open-view">
               <option value="wysiwyg" data-i18n="settings.viewWysiwygRec">所见即所得（推荐）</option>
-              <option value="preview" data-i18n="settings.viewPreviewRec">纯预览</option>
+              <option value="preview" data-i18n="settings.viewPreview">纯预览</option>
               <option value="split" data-i18n="settings.viewSplit">左右分栏</option>
               <option value="editor" data-i18n="settings.viewEditor">纯编辑</option>
             </select>

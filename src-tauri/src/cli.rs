@@ -17,6 +17,8 @@ pub struct CliLaunchAction {
     pub diff_mode: bool,
     pub new_tab: bool,
     pub preview_only: bool,
+    pub read_stdin: bool,
+    pub stdin_content: Option<String>,
     pub show_help: bool,
     pub show_version: bool,
 }
@@ -24,12 +26,13 @@ pub struct CliLaunchAction {
 pub const CLI_HELP_TEXT: &str = r#"LiteMark (lm) - Lightweight Markdown Editor, Previewer & Exporter
 
 USAGE:
-    lm [OPTIONS] [DIR | FILE[:LINE]...]
+    lm [OPTIONS] [DIR | FILE[:LINE]... | -]
 
 OPTIONS:
     -d, --diff       Open two files side by side in compare mode
     -n, --new        Open a new untitled tab
     -p, --preview    Open target file(s) directly in preview mode
+    -                Read Markdown content from standard input (stdin)
     -h, --help       Print help information
     -v, --version    Print version information
 
@@ -39,6 +42,7 @@ EXAMPLES:
     lm docs\plan.md:42
     lm --diff a.md b.md
     lm -p walkthrough.md
+    Get-Content README.md | lm -
     lm -n
 "#;
 
@@ -130,6 +134,10 @@ pub fn parse_cli_args(args: &[String], cwd: &Path) -> CliLaunchAction {
             match arg.as_str() {
                 "--" => {
                     after_double_dash = true;
+                    continue;
+                }
+                "-" => {
+                    action.read_stdin = true;
                     continue;
                 }
                 "-h" | "--help" => {
@@ -271,6 +279,11 @@ mod tests {
         assert!(parsed.diff_mode);
         assert!(parsed.workspace_dir.is_some());
         assert_eq!(parsed.files.len(), 2);
+
+        let piped = parse_cli_args(&["lm.exe".into(), "-p".into(), "-".into()], &dir);
+        assert!(piped.preview_only);
+        assert!(piped.read_stdin);
+        assert!(piped.files.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

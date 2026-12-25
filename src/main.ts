@@ -89,6 +89,8 @@ interface CliLaunchAction {
   diffMode?: boolean;
   newTab: boolean;
   previewOnly: boolean;
+  readStdin?: boolean;
+  stdinContent?: string | null;
 }
 
 interface WorkspaceEntry {
@@ -1646,7 +1648,13 @@ class LiteMarkApp {
       }
 
       const launch = await invoke<CliLaunchAction | null>("get_initial_launch_action");
-      if (launch && (launch.files.length > 0 || launch.newTab || launch.workspaceDir)) {
+      if (
+        launch &&
+        (launch.files.length > 0 ||
+          launch.newTab ||
+          launch.workspaceDir ||
+          launch.stdinContent != null)
+      ) {
         this.isRestoringSession = false;
         await this.applyCliLaunchAction(launch);
         if (this.settings.hotExit) {
@@ -1693,6 +1701,15 @@ class LiteMarkApp {
       this.activateTab(opened[0].id);
       this.compareRightTabId = opened[1].id;
       this.toggleCompareMode(true);
+    }
+    if (action.stdinContent != null) {
+      const pipedTab = this.createTab({
+        content: action.stdinContent,
+        savedContent: "",
+        viewMode: action.previewOnly ? "preview" : this.settings.defaultNewViewMode,
+        isDirty: false,
+      });
+      this.activateTab(pipedTab.id);
     }
     if (action.newTab || this.store.tabs.length === 0) {
       const fresh = this.createTab({});
@@ -2472,6 +2489,10 @@ class LiteMarkApp {
         this.settingsModal.open();
         break;
 
+      case "export:markdown":
+        flushActiveTableCell(this.editor.view);
+        this.exportModals.openExportMarkdown();
+        break;
       case "export:html":
         flushActiveTableCell(this.editor.view);
         this.exportModals.openExportHtml();
@@ -2484,6 +2505,17 @@ class LiteMarkApp {
         flushActiveTableCell(this.editor.view);
         this.exportModals.openExportPng();
         break;
+      case "export:print": {
+        if (!active) break;
+        flushActiveTableCell(this.editor.view);
+        const text = this.getTabText(active);
+        await this.preview.render(text, active.filePath, "light");
+        window.print();
+        if (this.activeTheme !== "light") {
+          void this.preview.render(text, active.filePath, this.activeTheme);
+        }
+        break;
+      }
 
       case "fmt:bold":
         this.runFormatOrTableCell({ type: "wrap", marker: "**" }, () =>

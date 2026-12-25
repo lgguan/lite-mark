@@ -572,6 +572,32 @@ describe("livePreview helpers", () => {
       tableView.destroy();
       tableHost.remove();
 
+      const refImgHost = document.createElement("div");
+      document.body.appendChild(refImgHost);
+      const refImgView = new EditorView({
+        parent: refImgHost,
+        state: EditorState.create({
+          doc: "Top line\n\n![shot][lm-img-1]\n\n[lm-img-1]: data:image/png;base64,iVBORw0KGgo=",
+          selection: EditorSelection.cursor(0),
+          extensions: [
+            markdown({ base: markdownLanguage }),
+            createLivePreviewExtension({
+              getDocPath: () => null,
+              getTheme: () => "light",
+              onToggleTaskAtLine: vi.fn(),
+              onOpenLink: vi.fn(),
+              onOpenImageLightbox: vi.fn(),
+            }),
+          ],
+        }),
+      });
+      const renderedRefImg = refImgHost.querySelector<HTMLImageElement>(".cm-lp-image");
+      expect(renderedRefImg).not.toBeNull();
+      expect(renderedRefImg!.src).toContain("data:image/png;base64,");
+      expect(refImgHost.querySelector(".cm-lp-img-def")).not.toBeNull();
+      refImgView.destroy();
+      refImgHost.remove();
+
       host.remove();
     } finally {
       if (prevTauri === undefined) delete win.__TAURI_INTERNALS__;

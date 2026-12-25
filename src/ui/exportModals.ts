@@ -159,6 +159,54 @@ export class ExportModalsController {
     };
   }
 
+  public openExportMarkdown(): void {
+    const doc = this.deps.getActiveDocument();
+    if (!doc) {
+      void message(t("export.noActiveDoc"), { title: t("export.failTitle"), kind: "error" });
+      return;
+    }
+    this.elTitle.textContent = t("export.mdModalTitle");
+    this.elConfirmBtn.textContent = t("export.confirm");
+    this.elBody.innerHTML = `
+      <label class="dialog-row">
+        <span>${t("export.mdModeLabel")}</span>
+        <select id="exp-md-mode">
+          <option value="single" selected>${t("export.mdModeSingle")}</option>
+          <option value="folder">${t("export.mdModeFolder")}</option>
+        </select>
+      </label>
+      <p class="dialog-hint" style="margin:6px 0 0;font-size:12px;color:var(--text-muted);">${t("export.mdModeHint")}</p>
+    `;
+    this.elModal.classList.remove("hidden");
+    this.confirmHandler = async () => {
+      const inlineBase64 =
+        (document.getElementById("exp-md-mode") as HTMLSelectElement).value === "single";
+      this.elModal.classList.add("hidden");
+      const outPath = await saveDialog({
+        title: t("export.mdDialogTitle"),
+        defaultPath: `${doc.title.replace(/\.[^.]+$/, "") || "document"}.md`,
+        filters: [{ name: t("dialog.openFilterMd"), extensions: ["md", "markdown"] }],
+      });
+      if (!outPath) return;
+      try {
+        await invoke("export_markdown_portable", {
+          outputPath: outPath,
+          markdown: doc.source,
+          docPath: doc.filePath,
+          inlineBase64,
+        });
+        await message(t("export.mdSuccess", { path: outPath }), {
+          title: t("export.successTitle"),
+        });
+      } catch (err) {
+        await message(t("export.mdFail", { err: String(err) }), {
+          title: t("export.failTitle"),
+          kind: "error",
+        });
+      }
+    };
+  }
+
   public openExportHtml(): void {
     this.elTitle.textContent = t("export.htmlModalTitle");
     this.elConfirmBtn.textContent = t("export.confirm");
