@@ -38,6 +38,7 @@ export const SHORTCUT_ACTIONS: ShortcutActionMeta[] = [
   { id: "file:close", labelKey: "cmd.file:close", scope: "global", defaultKey: "Ctrl+W" },
   { id: "file:reopen", labelKey: "cmd.file:reopen", scope: "global", defaultKey: "Ctrl+Shift+T" },
   { id: "edit:find-in-workspace", labelKey: "cmd.edit:find-in-workspace", scope: "global", defaultKey: "Ctrl+Shift+F" },
+  { id: "edit:paste-plain", labelKey: "cmd.edit:paste-plain", scope: "global", defaultKey: "Ctrl+Shift+V" },
   { id: "app:quick-open", labelKey: "cmd.app:quick-open", scope: "global", defaultKey: "Ctrl+P" },
   { id: "app:palette", labelKey: "cmd.app:palette", scope: "global", defaultKey: "Ctrl+Shift+P" },
   { id: "app:settings", labelKey: "cmd.app:settings", scope: "global", defaultKey: "Ctrl+," },

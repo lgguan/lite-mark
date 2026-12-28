@@ -34,6 +34,7 @@ import {
   createDiffHighlightExtension,
   setDiffLinesEffect,
 } from "./diffHighlight";
+import { convertClipboardHtmlToMarkdown } from "./htmlToMarkdown";
 import {
   createLivePreviewExtension,
   refreshLivePreviewEffect,
@@ -386,26 +387,37 @@ export class EditorManager {
           }
           return false;
         },
-        paste: (event) => {
+        paste: (event, view) => {
           const items = event.clipboardData?.items;
-          if (!items) return false;
-          for (const item of Array.from(items)) {
-            if (item.type.startsWith("image/")) {
-              const file = item.getAsFile();
-              if (file) {
-                event.preventDefault();
-                const ext = item.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
-                const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-                const fileName = `paste-${stamp}.${ext}`;
-                const reader = new FileReader();
-                reader.onload = () => {
-                  if (typeof reader.result === "string") {
-                    this.callbacks.onPasteImage(fileName, reader.result);
-                  }
-                };
-                reader.readAsDataURL(file);
-                return true;
+          if (items) {
+            for (const item of Array.from(items)) {
+              if (item.type.startsWith("image/")) {
+                const file = item.getAsFile();
+                if (file) {
+                  event.preventDefault();
+                  const ext = item.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
+                  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+                  const fileName = `paste-${stamp}.${ext}`;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    if (typeof reader.result === "string") {
+                      this.callbacks.onPasteImage(fileName, reader.result);
+                    }
+                  };
+                  reader.readAsDataURL(file);
+                  return true;
+                }
               }
+            }
+          }
+
+          const html = event.clipboardData?.getData("text/html");
+          if (html) {
+            const md = convertClipboardHtmlToMarkdown(html);
+            if (md !== null) {
+              event.preventDefault();
+              view.dispatch(view.state.replaceSelection(md), { userEvent: "input.paste" });
+              return true;
             }
           }
           return false;
@@ -524,6 +536,12 @@ export class EditorManager {
     if (current === nextText) return;
     this.view.dispatch({
       changes: { from: 0, to: current.length, insert: nextText },
+    });
+  }
+
+  public insertPlainText(text: string): void {
+    this.view.dispatch(this.view.state.replaceSelection(text), {
+      userEvent: "input.paste",
     });
   }
 

@@ -9,17 +9,82 @@ import previewCssRaw from "../styles/preview.css?raw";
 import { t } from "../i18n";
 import { renderMarkdownToSafeHtml } from "./markdownEngine";
 
-const MERMAID_CACHE_MAX = 100;
+const MERMAID_CACHE_MAX = 64;
+const MAX_MERMAID_CONCURRENCY = 2;
 const mermaidCache = new Map<string, string>();
 let mermaidThemeInitialized: "default" | "dark" | null = null;
 let mermaidCounter = 0;
+let mermaidActiveJobs = 0;
+const mermaidWaitQueue: Array<() => void> = [];
+const lazyMermaidCallbacks = new WeakMap<Element, () => void>();
+let sharedLazyMermaidObserver: IntersectionObserver | null = null;
 
 function setMermaidCache(key: string, svg: string): void {
-  if (mermaidCache.size >= MERMAID_CACHE_MAX) {
+  if (mermaidCache.has(key)) {
+    mermaidCache.delete(key);
+  } else if (mermaidCache.size >= MERMAID_CACHE_MAX) {
     const oldest = mermaidCache.keys().next().value;
     if (oldest !== undefined) mermaidCache.delete(oldest);
   }
   mermaidCache.set(key, svg);
+}
+
+function getSharedMermaidObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === "undefined") return null;
+  if (!sharedLazyMermaidObserver) {
+    sharedLazyMermaidObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const el = entry.target;
+          const cb = lazyMermaidCallbacks.get(el);
+          sharedLazyMermaidObserver?.unobserve(el);
+          lazyMermaidCallbacks.delete(el);
+          cb?.();
+        }
+      },
+      { rootMargin: "240px 0px" }
+    );
+  }
+  return sharedLazyMermaidObserver;
+}
+
+/**
+ * Defer Mermaid SVG work until an element enters or nears the viewport (240px margin).
+ * Falls back to immediate execution in environments without IntersectionObserver.
+ */
+export function observeLazyMermaidRender(target: Element, onVisible: () => void): () => void {
+  const observer = getSharedMermaidObserver();
+  if (!observer) {
+    onVisible();
+    return () => {};
+  }
+  lazyMermaidCallbacks.set(target, onVisible);
+  observer.observe(target);
+  return () => {
+    lazyMermaidCallbacks.delete(target);
+    observer.unobserve(target);
+  };
+}
+
+function withMermaidSlot<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      mermaidActiveJobs++;
+      task()
+        .then(resolve, reject)
+        .finally(() => {
+          mermaidActiveJobs--;
+          const next = mermaidWaitQueue.shift();
+          next?.();
+        });
+    };
+    if (mermaidActiveJobs < MAX_MERMAID_CONCURRENCY) {
+      run();
+    } else {
+      mermaidWaitQueue.push(run);
+    }
+  });
 }
 
 function simpleHash(str: string): string {
@@ -258,7 +323,7 @@ export class PreviewRenderer {
     rewriteDomImageSources(this.container, docPath);
     this.emitHeadings();
 
-    await renderMermaidInElement(this.container, theme, () => token === this.renderToken);
+    await renderMermaidInElement(this.container, theme, () => token === this.renderToken, true);
   }
 
   private emitHeadings(): void {
@@ -305,29 +370,47 @@ export async function renderMermaidCached(
 ): Promise<string> {
   const key = `${theme}:${simpleHash(code)}`;
   const cached = mermaidCache.get(key);
-  if (cached) return cached;
-
-  const mermaid = await ensureMermaidTheme(theme);
-  try {
-    const id = `lm-mmd-${++mermaidCounter}`;
-    const { svg } = await mermaid.render(id, code);
-    setMermaidCache(key, svg);
-    return svg;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return `<div class="lm-mermaid-error">${t("preview.mermaidErr", { err: msg }).replace(/</g, "&lt;")}</div>`;
+  if (cached) {
+    // Refresh insertion order for LRU eviction
+    mermaidCache.delete(key);
+    mermaidCache.set(key, cached);
+    return cached;
   }
+
+  return withMermaidSlot(async () => {
+    const cachedAgain = mermaidCache.get(key);
+    if (cachedAgain) return cachedAgain;
+
+    const mermaid = await ensureMermaidTheme(theme);
+    try {
+      const id = `lm-mmd-${++mermaidCounter}`;
+      const { svg } = await mermaid.render(id, code);
+      setMermaidCache(key, svg);
+      return svg;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return `<div class="lm-mermaid-error">${t("preview.mermaidErr", { err: msg }).replace(/</g, "&lt;")}</div>`;
+    }
+  });
 }
 
 async function renderMermaidInElement(
   root: HTMLElement,
   theme: "light" | "dark",
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  lazy = false
 ): Promise<void> {
   const nodes = Array.from(
     root.querySelectorAll<HTMLElement>(".lm-mermaid-container[data-mermaid]")
   );
   if (nodes.length === 0) return;
+
+  const renderNode = async (node: HTMLElement, code: string) => {
+    if (!isCurrent()) return;
+    const html = await renderMermaidCached(code, theme);
+    if (!isCurrent()) return;
+    node.innerHTML = html;
+  };
 
   for (const node of nodes) {
     if (!isCurrent()) return;
@@ -340,9 +423,13 @@ async function renderMermaidInElement(
       continue;
     }
 
-    const html = await renderMermaidCached(code, theme);
-    if (!isCurrent()) return;
-    node.innerHTML = html;
+    if (lazy) {
+      observeLazyMermaidRender(node, () => {
+        void renderNode(node, code);
+      });
+    } else {
+      await renderNode(node, code);
+    }
   }
 }
 

@@ -11,7 +11,6 @@ import { confirm, message, open as openDialog, save as saveDialog } from "@tauri
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { EditorAppearance, EditorManager, FloatingSelectionInfo } from "./editor/editorManager";
-import { computeLineDiff } from "./editor/diffHighlight";
 import {
   flushActiveTableCell,
   focusTableCell,
@@ -67,8 +66,10 @@ import {
 } from "./state/tabStore";
 import { CommandPaletteController, QuickOpenEntry } from "./ui/commandPalette";
 import { ContextMenuController, ContextMenuEntry } from "./ui/contextMenu";
+import { CompareController } from "./ui/compareManager";
 import { ExportModalsController } from "./ui/exportModals";
 import { SettingsModalController } from "./ui/settingsModal";
+import { WorkspaceEntry, WorkspaceSidebarController } from "./ui/workspaceSidebar";
 
 interface ImageCleanupResult {
   targetDir: string;
@@ -91,12 +92,6 @@ interface CliLaunchAction {
   previewOnly: boolean;
   readStdin?: boolean;
   stdinContent?: string | null;
-}
-
-interface WorkspaceEntry {
-  name: string;
-  path: string;
-  isDir: boolean;
 }
 
 interface FileReadResult {
@@ -127,10 +122,6 @@ const SUN_ICON_SVG = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none
 const MOON_ICON_SVG = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.6A5.5 5.5 0 0 1 6.4 2.8a5.5 5.5 0 1 0 6.8 6.8Z"/></svg>`;
 const MAX_ICON_SVG = `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="0.8"/></svg>`;
 const RESTORE_ICON_SVG = `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true"><path d="M4 3.5V2h6v6H8.5M2 4h6v6H2z"/></svg>`;
-const WS_CHEVRON_RIGHT_SVG = `<svg class="ws-entry-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>`;
-const WS_CHEVRON_DOWN_SVG = `<svg class="ws-entry-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5"/></svg>`;
-const WS_FOLDER_ICON_SVG = `<svg class="ws-entry-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3H6l1.5 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5Z"/></svg>`;
-const WS_FILE_ICON_SVG = `<svg class="ws-entry-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V6L9 2Z"/><path d="M9 2v4h4"/></svg>`;
 const TAB_CLOSE_ICON_SVG = `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>`;
 
 class LiteMarkApp {
@@ -152,18 +143,9 @@ class LiteMarkApp {
   private settingsModal!: SettingsModalController;
 
   // Dual-file compare mode state
-  private compareActive = false;
-  private compareRightTabId: string | null = null;
-  private mountedCompareTabId: string | null = null;
-  private compareLeftMode: "editor" | "preview" = "editor";
-  private compareRightMode: "editor" | "preview" = "preview";
-  private compareSyncScroll = true;
-  private compareLock: "left" | "right" | null = null;
+  private compare!: CompareController;
   private compareEditor!: EditorManager;
   private comparePreview!: PreviewRenderer;
-  private isSwappingCompare = false;
-  private compareWidthPct = 50;
-  private compareDiffTimer: number | null = null;
   private focusMode = false;
 
   private elApp = document.getElementById("app")!;
@@ -175,14 +157,8 @@ class LiteMarkApp {
   private currentHeadings: TocHeadingItem[] = [];
   private collapsedHeadingIndexes = new Set<number>();
 
-  private workspaceDir: string | null = localStorage.getItem("litemark:workspaceDir");
-  private workspaceOpen: boolean = localStorage.getItem("litemark:workspaceOpen") === "1";
-  private expandedDirs = new Set<string>();
-  private dirCache = new Map<string, WorkspaceEntry[]>();
-  private wsFilterQuery = "";
-  private wsPendingInput: { parentDir: string; kind: "file" | "folder" } | null = null;
-  private wsRenamingPath: string | null = null;
   private contextMenu = new ContextMenuController();
+  private ws!: WorkspaceSidebarController;
 
   private themeMdStyleEl!: HTMLStyleElement;
   private themeHljsStyleEl!: HTMLStyleElement;
@@ -192,8 +168,6 @@ class LiteMarkApp {
   private elDragSpacer = document.getElementById("titlebar-drag-spacer")!;
   private elWorkspace = document.getElementById("workspace")!;
   private elPrimaryWrap = document.getElementById("primary-pane-wrap")!;
-  private elCompareLeftBar = document.getElementById("compare-left-bar")!;
-  private elCompareLeftSelect = document.getElementById("compare-left-select") as HTMLSelectElement;
   private elEditorPane = document.getElementById("editor-pane")!;
   private elPreviewPane = document.getElementById("preview-pane")!;
   private elPreviewContent = document.getElementById("preview-content")!;
@@ -201,20 +175,9 @@ class LiteMarkApp {
   private elExternalBanner = document.getElementById("external-banner")!;
   private elExternalMsg = document.getElementById("external-banner-msg")!;
 
-  private elCompareResizer = document.getElementById("compare-resizer")!;
-  private elComparePane = document.getElementById("compare-pane")!;
-  private elCompareRightSelect = document.getElementById("compare-right-select") as HTMLSelectElement;
   private elCompareEditorHost = document.getElementById("compare-editor-host")!;
-  private elComparePreviewHost = document.getElementById("compare-preview-host")!;
   private elComparePreviewContent = document.getElementById("compare-preview-content")!;
-  private elBtnCompareMode = document.getElementById("btn-compare-mode")!;
-  private elChkCompareSync = document.getElementById("chk-compare-sync") as HTMLInputElement;
-
-  private elFolderSidebar = document.getElementById("folder-sidebar")!;
   private elWsResizer = document.getElementById("ws-resizer")!;
-  private elWsFolderName = document.getElementById("ws-folder-name")!;
-  private elWsFilter = document.getElementById("ws-filter") as HTMLInputElement;
-  private elWsTree = document.getElementById("ws-tree")!;
   private elBtnSidebarToggle = document.getElementById("btn-sidebar-toggle")!;
 
   private elTocSidebar = document.getElementById("toc-sidebar")!;
@@ -240,17 +203,11 @@ class LiteMarkApp {
   private elLightboxImg = document.getElementById("lightbox-img") as HTMLImageElement;
 
   private getTabText(tab: TabDoc): string {
-    if (tab.id === this.mountedTabId) {
-      return this.editor.view.state.doc.toString();
-    }
-    if (
-      this.compareActive &&
-      this.compareRightMode === "editor" &&
-      tab.id === this.mountedCompareTabId
-    ) {
-      return this.compareEditor.view.state.doc.toString();
-    }
-    return tab.editorState.doc.toString();
+    return tab.id === this.mountedTabId || (this.compare?.active && this.compare.rightMode === "editor" && tab.id === this.compare.mountedTabId)
+      ? (tab.id === this.mountedTabId
+          ? this.editor.view.state.doc.toString()
+          : this.compareEditor.view.state.doc.toString())
+      : tab.editorState.doc.toString();
   }
 
   private cancelDraftTimer(tabId: string): void {
@@ -267,7 +224,7 @@ class LiteMarkApp {
   }): EditorAppearance {
     const active = this.store.getActiveTab();
     const resolvedMode = override?.viewMode ?? active?.viewMode ?? this.settings.defaultNewViewMode;
-    const isWysiwyg = !this.compareActive && resolvedMode === "wysiwyg";
+    const isWysiwyg = !this.compare?.active && resolvedMode === "wysiwyg";
     return {
       theme: this.activeTheme,
       fontSize: isWysiwyg ? this.settings.previewFontSize : this.settings.editorFontSize,
@@ -297,21 +254,21 @@ class LiteMarkApp {
         this.schedulePreviewRender();
         this.scheduleDraftSave(tab);
         if (
-          this.compareActive &&
-          this.compareRightTabId === tab.id &&
-          this.compareRightMode === "preview"
+          this.compare.active &&
+          this.compare.rightTabId === tab.id &&
+          this.compare.rightMode === "preview"
         ) {
           void this.comparePreview.render(text, tab.filePath, this.activeTheme);
         }
-        if (this.compareActive) {
-          this.scheduleCompareDiffUpdate();
+        if (this.compare.active) {
+          this.compare.scheduleDiffUpdate();
         }
       },
       onCursorChanged: (line, col) => {
         if (this.isSwappingTab) return;
         this.cursorPos = { line, col };
         this.elStatusCursor.textContent = t("status.cursor", { line, col });
-        if (!this.compareActive && this.store.getActiveTab()?.viewMode === "wysiwyg") {
+        if (!this.compare.active && this.store.getActiveTab()?.viewMode === "wysiwyg") {
           this.updateActiveTocItem();
         }
       },
@@ -381,8 +338,8 @@ class LiteMarkApp {
       this.getEditorAppearance({ viewMode: "editor", docPath: null }),
       {
         onDocChanged: (state, text) => {
-          if (this.isSwappingCompare || !this.mountedCompareTabId) return;
-          const rTab = this.store.tabs.find((t) => t.id === this.mountedCompareTabId);
+          if (this.compare.isSwapping || !this.compare.mountedTabId) return;
+          const rTab = this.store.tabs.find((t) => t.id === this.compare.mountedTabId);
           if (!rTab) return;
           rTab.editorState = state;
           const dirty = rTab.filePath ? text !== rTab.savedContent : text.length > 0;
@@ -391,8 +348,8 @@ class LiteMarkApp {
             this.renderTabBar();
           }
           this.scheduleDraftSave(rTab);
-          if (this.compareActive) {
-            this.scheduleCompareDiffUpdate();
+          if (this.compare.active) {
+            this.compare.scheduleDiffUpdate();
           }
         },
         onCursorChanged: () => {},
@@ -433,10 +390,10 @@ class LiteMarkApp {
             pushItem(tab.title, tab.filePath, tab.isDirty ? "●" : undefined);
           }
         }
-        if (this.workspaceDir) {
+        if (this.ws.dir) {
           try {
             const files = await invoke<WorkspaceEntry[]>("list_workspace_files_recursive", {
-              rootPath: this.workspaceDir,
+              rootPath: this.ws.dir,
               maxFiles: 2000,
             });
             for (const f of files) pushItem(f.name, f.path);
@@ -450,12 +407,12 @@ class LiteMarkApp {
         return out;
       },
       searchWorkspaceText: async (query) => {
-        if (this.workspaceDir) {
+        if (this.ws.dir) {
           try {
             const hits = await invoke<
               { path: string; relPath: string; line: number; snippet: string }[]
             >("search_workspace_text", {
-              rootPath: this.workspaceDir,
+              rootPath: this.ws.dir,
               query,
               maxResults: 200,
             });
@@ -518,12 +475,55 @@ class LiteMarkApp {
       onSettingsUpdated: () => this.applySettingsToRuntime(),
     });
 
+    this.compare = new CompareController({
+      store: this.store,
+      getLeftEditor: () => this.editor,
+      getRightEditor: () => this.compareEditor,
+      getRightPreview: () => this.comparePreview,
+      getTabText: (tab) => this.getTabText(tab),
+      getAppearance: (override) => this.getEditorAppearance(override),
+      getMountedLeftTabId: () => this.mountedTabId,
+      getTheme: () => this.activeTheme,
+      getDefaultViewMode: () => this.settings.defaultNewViewMode,
+      applyViewMode: (mode) => this.applyViewMode(mode),
+      applyTocVisibility: () => this.applyTocVisibility(),
+      activateTab: (tabId) => this.activateTab(tabId),
+      openFilePath: (path, opts) => this.openFilePath(path, opts),
+    });
+
+    this.ws = new WorkspaceSidebarController({
+      contextMenu: this.contextMenu,
+      getDefaults: () => ({
+        encoding: this.settings.defaultEncoding,
+        lineEnding: this.settings.defaultLineEnding,
+      }),
+      getActiveFilePath: () => this.store.getActiveTab()?.filePath ?? null,
+      openFilePath: (path, opts) => this.openFilePath(path, opts),
+      openInCompareRight: async (filePath) => {
+        const opened = await this.openFilePath(filePath, { skipActivate: true });
+        if (opened) {
+          this.compare.rightTabId = opened.id;
+          if (!this.compare.active) this.compare.toggle(true);
+          else {
+            this.compare.populateSelects();
+            this.compare.renderRightPane();
+          }
+        }
+      },
+      renameFileOnDisk: (oldPath, rawNewName, oldName) =>
+        this.renameFileOnDisk(oldPath, rawNewName, oldName),
+      revealInExplorer: (path) => this.revealInExplorer(path),
+      trashPathAndCloseTabs: (targetPath, isDir) =>
+        this.trashPathAndCloseTabs(targetPath, isDir),
+      onRequestOpenFolder: () => this.executeCommand("file:open-folder"),
+    });
+
     this.applySettingsToRuntime();
-    this.applyWorkspaceSidebarVisibility();
-    if (this.workspaceOpen && this.workspaceDir) {
-      void this.openWorkspaceFolder(this.workspaceDir, true);
+    this.ws.applyVisibility();
+    if (this.ws.open && this.ws.dir) {
+      void this.ws.openFolder(this.ws.dir, true);
     } else {
-      this.renderWorkspaceTree();
+      this.ws.render();
     }
     this.bindUiEvents();
     await this.bindTauriListeners();
@@ -587,15 +587,15 @@ class LiteMarkApp {
     if (prevLocale !== nextLocale) {
       this.settingsModal?.refreshLabels();
     }
-    if (this.compareActive) {
-      this.renderCompareRightPane();
+    if (this.compare?.active) {
+      this.compare.renderRightPane();
     }
   }
 
   private applyTocVisibility(): void {
     const active = this.store.getActiveTab();
     const canShow =
-      !this.compareActive &&
+      !this.compare?.active &&
       this.settings.showTocOutline &&
       (!active || active.viewMode !== "editor");
     this.elTocSidebar.classList.toggle("hidden", !canShow);
@@ -604,7 +604,7 @@ class LiteMarkApp {
 
   private applySplitPercent(percent: number): void {
     this.settings.splitPercent = Math.max(20, Math.min(80, percent));
-    if (this.compareActive) {
+    if (this.compare?.active) {
       this.elEditorPane.style.flex = "";
       this.elPreviewPane.style.flex = "";
       return;
@@ -617,7 +617,7 @@ class LiteMarkApp {
   }
 
   private applyViewMode(mode: ViewMode): void {
-    if (!this.compareActive) {
+    if (!this.compare?.active) {
       const active = this.store.getActiveTab();
       if (active) {
         active.viewMode = mode;
@@ -633,7 +633,7 @@ class LiteMarkApp {
     document.querySelectorAll<HTMLButtonElement>(".seg-icon-btn[data-view]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.view === mode);
     });
-    if (mode === "split" && !this.compareActive) {
+    if (mode === "split" && !this.compare?.active) {
       this.applySplitPercent(this.settings.splitPercent);
     } else {
       this.elEditorPane.style.flex = "";
@@ -641,96 +641,16 @@ class LiteMarkApp {
     }
     this.editor.applyAppearance(this.getEditorAppearance());
     window.requestAnimationFrame(() => this.editor.view.requestMeasure());
-    if (mode === "wysiwyg" && !this.compareActive) {
+    if (mode === "wysiwyg" && !this.compare?.active) {
       this.currentHeadings = extractTocHeadings(this.editor.view.state.doc.toString());
       this.collapsedHeadingIndexes.clear();
       this.renderTocOutline();
-    } else if ((mode === "split" || mode === "preview") && !this.compareActive) {
+    } else if ((mode === "split" || mode === "preview") && !this.compare?.active) {
       this.schedulePreviewRender();
     }
     this.applyTocVisibility();
     this.positionFloatingToolbar(null);
     this.persistSession();
-  }
-
-  private toggleCompareMode(force?: boolean): void {
-    const next = force !== undefined ? force : !this.compareActive;
-    this.compareActive = next;
-    this.elBtnCompareMode.classList.toggle("active", next);
-    this.elCompareLeftBar.classList.toggle("hidden", !next);
-    this.elCompareResizer.classList.toggle("hidden", !next);
-    this.elComparePane.classList.toggle("hidden", !next);
-
-    if (next) {
-      const active = this.store.getActiveTab();
-      if (
-        !this.compareRightTabId ||
-        !this.store.tabs.some((t) => t.id === this.compareRightTabId)
-      ) {
-        const other = this.store.tabs.find((t) => t.id !== this.store.activeTabId);
-        this.compareRightTabId = other?.id ?? active?.id ?? null;
-      }
-
-      if (active) {
-        this.compareLeftMode = active.viewMode === "editor" ? "editor" : "preview";
-        this.compareRightMode =
-          this.compareRightTabId === active.id && this.compareLeftMode === "editor"
-            ? "preview"
-            : this.compareLeftMode;
-      }
-
-      this.elPrimaryWrap.style.flex = `0 0 ${this.compareWidthPct}%`;
-      this.elComparePane.style.flex = "1 1 0%";
-      this.applyViewMode(this.compareLeftMode);
-      this.populateCompareSelect();
-      this.renderCompareRightPane();
-      this.scheduleCompareDiffUpdate(true);
-    } else {
-      this.flushMountedCompareEditor();
-      this.elPrimaryWrap.style.flex = "";
-      this.elComparePane.style.flex = "";
-      const active = this.store.getActiveTab();
-      this.applyViewMode(active?.viewMode ?? this.settings.defaultNewViewMode);
-      this.scheduleCompareDiffUpdate(true);
-    }
-    this.applyTocVisibility();
-  }
-
-  private scheduleCompareDiffUpdate(immediate = false): void {
-    if (this.compareDiffTimer !== null) {
-      window.clearTimeout(this.compareDiffTimer);
-      this.compareDiffTimer = null;
-    }
-    if (!this.compareActive) {
-      this.editor.setDiffLineHighlights(new Map());
-      this.compareEditor.setDiffLineHighlights(new Map());
-      return;
-    }
-    const run = () => {
-      this.compareDiffTimer = null;
-      if (!this.compareActive) return;
-      const lTab = this.store.getActiveTab();
-      const rTab = this.store.tabs.find((t) => t.id === this.compareRightTabId) ?? null;
-      if (!lTab || !rTab) {
-        this.editor.setDiffLineHighlights(new Map());
-        this.compareEditor.setDiffLineHighlights(new Map());
-        return;
-      }
-      const diff = computeLineDiff(this.getTabText(lTab), this.getTabText(rTab));
-      this.editor.setDiffLineHighlights(
-        this.compareLeftMode === "editor" ? diff.leftLines : new Map()
-      );
-      if (this.compareRightMode === "editor" && this.mountedCompareTabId) {
-        this.compareEditor.setDiffLineHighlights(diff.rightLines);
-      } else {
-        this.compareEditor.setDiffLineHighlights(new Map());
-      }
-    };
-    if (immediate) {
-      run();
-    } else {
-      this.compareDiffTimer = window.setTimeout(run, 180);
-    }
   }
 
   private toggleFocusMode(force?: boolean): void {
@@ -739,80 +659,6 @@ class LiteMarkApp {
     this.elApp.classList.toggle("is-focus-mode", next);
     this.elFocusExitPill.classList.toggle("hidden", !next);
     this.refreshLayout();
-  }
-
-  private populateCompareSelect(): void {
-    const fillSelect = (sel: HTMLSelectElement, selectedId: string | null) => {
-      sel.innerHTML = "";
-      for (const tab of this.store.tabs) {
-        const opt = document.createElement("option");
-        opt.value = tab.id;
-        opt.textContent = tab.filePath ? `${tab.title} (${tab.filePath})` : tab.title;
-        if (tab.id === selectedId) opt.selected = true;
-        sel.appendChild(opt);
-      }
-    };
-    fillSelect(this.elCompareLeftSelect, this.store.activeTabId);
-    fillSelect(this.elCompareRightSelect, this.compareRightTabId);
-  }
-
-  private flushMountedCompareEditor(): void {
-    if (this.mountedCompareTabId) {
-      const prevRight = this.store.tabs.find((t) => t.id === this.mountedCompareTabId);
-      if (prevRight) {
-        prevRight.editorState = this.compareEditor.view.state;
-      }
-      this.mountedCompareTabId = null;
-    }
-  }
-
-  private renderCompareRightPane(): void {
-    if (!this.compareActive) {
-      this.flushMountedCompareEditor();
-      return;
-    }
-    const rTab = this.store.tabs.find((t) => t.id === this.compareRightTabId) ?? null;
-    if (rTab && rTab.id === this.mountedTabId && this.compareRightMode === "editor") {
-      // Avoid two writable CodeMirror views editing the same TabDoc simultaneously
-      this.compareRightMode = "preview";
-    }
-
-    this.elCompareEditorHost.classList.toggle("hidden", this.compareRightMode !== "editor");
-    this.elComparePreviewHost.classList.toggle("hidden", this.compareRightMode !== "preview");
-
-    document.querySelectorAll<HTMLButtonElement>("[data-right-mode]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.rightMode === this.compareRightMode);
-    });
-    document.querySelectorAll<HTMLButtonElement>("[data-left-mode]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.leftMode === this.compareLeftMode);
-    });
-
-    if (!rTab) {
-      this.flushMountedCompareEditor();
-      this.elComparePreviewContent.innerHTML = `<p style="color:var(--text-muted)">${t("compare.pickRight")}</p>`;
-      return;
-    }
-
-    if (this.compareRightMode === "editor") {
-      if (this.mountedCompareTabId !== rTab.id) {
-        this.flushMountedCompareEditor();
-        this.isSwappingCompare = true;
-        try {
-          this.compareEditor.swapState(
-            rTab.editorState,
-            this.getEditorAppearance({ viewMode: "editor", docPath: rTab.filePath })
-          );
-          this.mountedCompareTabId = rTab.id;
-        } finally {
-          this.isSwappingCompare = false;
-        }
-      }
-    } else {
-      this.flushMountedCompareEditor();
-      const text = this.getTabText(rTab);
-      void this.comparePreview.render(text, rTab.filePath, this.activeTheme);
-    }
-    this.scheduleCompareDiffUpdate(true);
   }
 
   private persistSession(): void {
@@ -897,7 +743,7 @@ class LiteMarkApp {
       scrollTop: opts.scrollTop ?? 0,
     };
     this.store.addTab(tab, false);
-    if (this.compareActive) this.populateCompareSelect();
+    if (this.compare.active) this.compare.populateSelects();
     return tab;
   }
 
@@ -914,9 +760,9 @@ class LiteMarkApp {
     const next = this.store.tabs.find((t) => t.id === tabId);
     if (!next) return;
 
-    if (this.compareActive && next.id === this.mountedCompareTabId) {
-      this.flushMountedCompareEditor();
-      this.compareRightMode = "preview";
+    if (this.compare.active && next.id === this.compare.mountedTabId) {
+      this.compare.flushMountedEditor();
+      this.compare.rightMode = "preview";
     }
 
     this.positionFloatingToolbar(null);
@@ -929,24 +775,24 @@ class LiteMarkApp {
       this.isSwappingTab = false;
     }
 
-    if (this.compareActive) {
-      this.populateCompareSelect();
-      this.applyViewMode(this.compareLeftMode);
-      this.renderCompareRightPane();
-      this.scheduleCompareDiffUpdate(true);
+    if (this.compare.active) {
+      this.compare.populateSelects();
+      this.applyViewMode(this.compare.leftMode);
+      this.compare.renderRightPane();
+      this.compare.scheduleDiffUpdate(true);
     } else {
       this.applyViewMode(next.viewMode);
     }
 
     this.renderTabBar();
-    this.renderWorkspaceTree();
+    this.ws.render();
     this.updateStatusBar(next);
     this.updateWindowTitle();
     this.updateExternalBanner(next);
 
     const text = next.editorState.doc.toString();
     this.updateStats(text);
-    if (this.compareActive || (next.viewMode !== "wysiwyg" && next.viewMode !== "editor")) {
+    if (this.compare.active || (next.viewMode !== "wysiwyg" && next.viewMode !== "editor")) {
       void this.preview.render(text, next.filePath, this.activeTheme).then(() => {
         this.sync.invalidateAnchors();
         if (this.store.activeTabId === next.id) {
@@ -1080,8 +926,8 @@ class LiteMarkApp {
       this.updateStatusBar(tab);
       this.updateWindowTitle();
       this.updateExternalBanner(tab);
-      if (this.compareActive) this.populateCompareSelect();
-      this.refreshWorkspaceForPath(targetPath);
+      if (this.compare.active) this.compare.populateSelects();
+      this.ws.refreshForPath(targetPath);
       this.persistSession();
       return true;
     } catch (err) {
@@ -1122,17 +968,17 @@ class LiteMarkApp {
     if (this.mountedTabId === tab.id) {
       this.mountedTabId = null;
     }
-    if (this.mountedCompareTabId === tab.id) {
-      this.mountedCompareTabId = null;
+    if (this.compare.mountedTabId === tab.id) {
+      this.compare.mountedTabId = null;
     }
 
     const { nextActiveId } = this.store.removeTab(tabId);
-    if (this.compareRightTabId === tabId) {
-      this.compareRightTabId = nextActiveId;
+    if (this.compare.rightTabId === tabId) {
+      this.compare.rightTabId = nextActiveId;
     }
-    if (this.compareActive) {
-      this.populateCompareSelect();
-      this.renderCompareRightPane();
+    if (this.compare.active) {
+      this.compare.populateSelects();
+      this.compare.renderRightPane();
     }
 
     if (nextActiveId) {
@@ -1246,11 +1092,11 @@ class LiteMarkApp {
         this.updateStatusBar(active);
         this.updateWindowTitle();
       }
-      if (this.compareActive) {
-        this.populateCompareSelect();
+      if (this.compare.active) {
+        this.compare.populateSelects();
       }
-      this.refreshWorkspaceForPath(oldPath);
-      this.refreshWorkspaceForPath(actualPath);
+      this.ws.refreshForPath(oldPath);
+      this.ws.refreshForPath(actualPath);
       this.persistSession();
       return actualPath;
     } catch (err) {
@@ -1272,17 +1118,6 @@ class LiteMarkApp {
         kind: "error",
       });
     }
-  }
-
-  private getRelativeWorkspacePath(targetPath: string): string {
-    if (!this.workspaceDir) return targetPath;
-    const rootClean = this.workspaceDir.replace(/[\\/]+$/, "");
-    const normRoot = rootClean.replace(/\\/g, "/").toLowerCase();
-    const normTarget = targetPath.replace(/\\/g, "/");
-    if (normTarget.toLowerCase().startsWith(`${normRoot}/`)) {
-      return normTarget.slice(normRoot.length + 1);
-    }
-    return targetPath;
   }
 
   private async trashPathAndCloseTabs(targetPath: string, isDir: boolean): Promise<void> {
@@ -1312,124 +1147,15 @@ class LiteMarkApp {
         );
       }
       if (isDir) {
-        this.expandedDirs.delete(targetPath);
-        this.dirCache.delete(targetPath);
+        this.ws.handleDirRemoved(targetPath);
       }
-      this.refreshWorkspaceForPath(targetPath);
+      this.ws.refreshForPath(targetPath);
     } catch (err) {
       await message(t("ctx.trashFail", { err: String(err) }), {
         title: "LiteMark",
         kind: "error",
       });
     }
-  }
-
-  private async startWorkspaceCreate(parentDir: string, kind: "file" | "folder"): Promise<void> {
-    this.expandedDirs.add(parentDir);
-    if (!this.dirCache.has(parentDir)) {
-      try {
-        const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", {
-          dirPath: parentDir,
-        });
-        this.dirCache.set(parentDir, entries);
-      } catch {
-        this.dirCache.set(parentDir, []);
-      }
-    }
-    this.wsPendingInput = { parentDir, kind };
-    this.renderWorkspaceTree();
-  }
-
-  private openFolderContextMenu(e: MouseEvent, dirPath: string): void {
-    e.preventDefault();
-    e.stopPropagation();
-    const isRoot =
-      this.workspaceDir !== null &&
-      dirPath.replace(/\\/g, "/").toLowerCase() ===
-        this.workspaceDir.replace(/\\/g, "/").toLowerCase();
-
-    const entries: ContextMenuEntry[] = [
-      {
-        label: t("ctx.newFile"),
-        onSelect: () => this.startWorkspaceCreate(dirPath, "file"),
-      },
-      {
-        label: t("ctx.newFolder"),
-        onSelect: () => this.startWorkspaceCreate(dirPath, "folder"),
-      },
-      { separator: true },
-      {
-        label: t("ctx.revealExplorer"),
-        onSelect: () => this.revealInExplorer(dirPath),
-      },
-      {
-        label: t("ctx.copyPath"),
-        onSelect: () => navigator.clipboard?.writeText(dirPath),
-      },
-    ];
-    if (!isRoot) {
-      entries.push(
-        { separator: true },
-        {
-          label: t("ctx.moveToTrash"),
-          danger: true,
-          onSelect: () => this.trashPathAndCloseTabs(dirPath, true),
-        }
-      );
-    }
-    this.contextMenu.show(e.clientX, e.clientY, entries);
-  }
-
-  private openWorkspaceFileContextMenu(e: MouseEvent, filePath: string): void {
-    e.preventDefault();
-    e.stopPropagation();
-    const entries: ContextMenuEntry[] = [
-      {
-        label: t("ctx.open"),
-        onSelect: () => this.openFilePath(filePath),
-      },
-      {
-        label: t("ctx.openCompareRight"),
-        onSelect: async () => {
-          const opened = await this.openFilePath(filePath, { skipActivate: true });
-          if (opened) {
-            this.compareRightTabId = opened.id;
-            if (!this.compareActive) this.toggleCompareMode(true);
-            else {
-              this.populateCompareSelect();
-              this.renderCompareRightPane();
-            }
-          }
-        },
-      },
-      { separator: true },
-      {
-        label: t("ctx.rename"),
-        onSelect: () => {
-          this.wsRenamingPath = filePath;
-          this.renderWorkspaceTree();
-        },
-      },
-      {
-        label: t("ctx.revealExplorer"),
-        onSelect: () => this.revealInExplorer(filePath),
-      },
-      {
-        label: t("ctx.copyPath"),
-        onSelect: () => navigator.clipboard?.writeText(filePath),
-      },
-      {
-        label: t("ctx.copyRelPath"),
-        onSelect: () => navigator.clipboard?.writeText(this.getRelativeWorkspacePath(filePath)),
-      },
-      { separator: true },
-      {
-        label: t("ctx.moveToTrash"),
-        danger: true,
-        onSelect: () => this.trashPathAndCloseTabs(filePath, false),
-      },
-    ];
-    this.contextMenu.show(e.clientX, e.clientY, entries);
   }
 
   private openTabContextMenu(e: MouseEvent, tab: TabDoc): void {
@@ -1536,12 +1262,12 @@ class LiteMarkApp {
       const cur = this.store.getActiveTab();
       if (!cur || cur.id !== this.mountedTabId) return;
       const text = this.editor.view.state.doc.toString();
-      if (!this.compareActive && cur.viewMode === "wysiwyg") {
+      if (!this.compare.active && cur.viewMode === "wysiwyg") {
         this.currentHeadings = extractTocHeadings(text);
         this.renderTocOutline();
         return;
       }
-      if (!this.compareActive && cur.viewMode === "editor") {
+      if (!this.compare.active && cur.viewMode === "editor") {
         return;
       }
       void this.preview
@@ -1689,10 +1415,10 @@ class LiteMarkApp {
 
   private async applyCliLaunchAction(action: CliLaunchAction): Promise<void> {
     if (action.workspaceDir) {
-      await this.openWorkspaceFolder(action.workspaceDir);
+      await this.ws.openFolder(action.workspaceDir);
     }
-    if (this.compareActive && action.files.length > 0 && !action.diffMode) {
-      this.toggleCompareMode(false);
+    if (this.compare.active && action.files.length > 0 && !action.diffMode) {
+      this.compare.toggle(false);
     }
     const opened: TabDoc[] = [];
     for (const target of action.files) {
@@ -1704,8 +1430,8 @@ class LiteMarkApp {
     }
     if (action.diffMode && opened.length >= 2) {
       this.activateTab(opened[0].id);
-      this.compareRightTabId = opened[1].id;
-      this.toggleCompareMode(true);
+      this.compare.rightTabId = opened[1].id;
+      this.compare.toggle(true);
     }
     if (action.stdinContent != null) {
       const pipedTab = this.createTab({
@@ -1719,277 +1445,6 @@ class LiteMarkApp {
     if (action.newTab || this.store.tabs.length === 0) {
       const fresh = this.createTab({});
       this.activateTab(fresh.id);
-    }
-  }
-
-  private applyWorkspaceSidebarVisibility(): void {
-    this.elFolderSidebar.classList.toggle("hidden", !this.workspaceOpen);
-    this.elWsResizer.classList.toggle("hidden", !this.workspaceOpen);
-    this.elBtnSidebarToggle.classList.toggle("active", this.workspaceOpen);
-    const savedWidth = Number(localStorage.getItem("litemark:workspaceWidth"));
-    if (Number.isFinite(savedWidth) && savedWidth >= 160 && savedWidth <= 420) {
-      this.elFolderSidebar.style.width = `${savedWidth}px`;
-    }
-    localStorage.setItem("litemark:workspaceOpen", this.workspaceOpen ? "1" : "0");
-  }
-
-  private async openWorkspaceFolder(dirPath: string, quiet = false): Promise<void> {
-    this.workspaceDir = dirPath;
-    this.workspaceOpen = true;
-    localStorage.setItem("litemark:workspaceDir", dirPath);
-    this.dirCache.clear();
-    this.expandedDirs = new Set([dirPath]);
-    this.elWsFolderName.textContent = extractFileName(dirPath) || dirPath;
-    this.applyWorkspaceSidebarVisibility();
-    try {
-      const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath });
-      this.dirCache.set(dirPath, entries);
-      void invoke("watch_workspace_dir", { dirPath });
-    } catch (err) {
-      if (!quiet) {
-        await message(String(err), { title: "LiteMark", kind: "error" });
-      }
-      this.workspaceDir = null;
-      localStorage.removeItem("litemark:workspaceDir");
-      void invoke("unwatch_workspace_dir");
-    }
-    this.renderWorkspaceTree();
-  }
-
-  private refreshWorkspaceForPath(filePath: string): void {
-    if (!this.workspaceDir) return;
-    const normRoot = this.workspaceDir.replace(/\\/g, "/").toLowerCase();
-    const normFile = filePath.replace(/\\/g, "/");
-    if (!normFile.toLowerCase().startsWith(normRoot)) return;
-    const lastSlash = Math.max(filePath.lastIndexOf("\\"), filePath.lastIndexOf("/"));
-    const parent = lastSlash > 0 ? filePath.slice(0, lastSlash) : this.workspaceDir;
-    this.dirCache.delete(parent);
-    if (this.expandedDirs.has(parent) || parent.toLowerCase() === this.workspaceDir.toLowerCase()) {
-      void invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath: parent })
-        .then((entries) => {
-          this.dirCache.set(parent, entries);
-          this.renderWorkspaceTree();
-        })
-        .catch(() => {});
-    }
-  }
-
-  private renderWorkspaceTree(): void {
-    this.elWsTree.innerHTML = "";
-    const rootDir = this.workspaceDir;
-    if (!rootDir) {
-      const cta = document.createElement("div");
-      cta.className = "ws-empty-cta";
-      const hint = document.createElement("span");
-      hint.textContent = t("ws.emptyPrompt");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "tb-btn tb-accent";
-      btn.textContent = t("ws.openFolder");
-      btn.addEventListener("click", () => void this.executeCommand("file:open-folder"));
-      cta.appendChild(hint);
-      cta.appendChild(btn);
-      this.elWsTree.appendChild(cta);
-      return;
-    }
-
-    this.elWsFolderName.textContent = extractFileName(rootDir) || rootDir;
-
-    const appendPendingInput = (parentDir: string, depth: number) => {
-      if (!this.wsPendingInput || this.wsPendingInput.parentDir !== parentDir) return;
-      const kind = this.wsPendingInput.kind;
-      const input = document.createElement("input");
-      input.type = "text";
-      input.className = "ws-new-input";
-      input.style.marginLeft = `${8 + depth * 12}px`;
-      input.style.width = `calc(100% - ${12 + depth * 12}px)`;
-      input.placeholder =
-        kind === "folder" ? t("ws.newFolderPlaceholder") : t("ws.newPlaceholder");
-      let settled = false;
-      const finishNew = async (confirmCreate: boolean) => {
-        if (settled) return;
-        settled = true;
-        this.wsPendingInput = null;
-        const rawName = input.value.trim();
-        this.renderWorkspaceTree();
-        if (!confirmCreate || !rawName) return;
-        const safeName = rawName.replace(/[<>:"/\\|?*]/g, "");
-        if (!safeName) return;
-        const sep = parentDir.includes("\\") ? "\\" : "/";
-        const baseClean = parentDir.replace(/[\\/]+$/, "");
-        if (kind === "folder") {
-          const folderPath = `${baseClean}${sep}${safeName}`;
-          try {
-            await invoke("create_workspace_folder", { dirPath: folderPath });
-            this.dirCache.delete(parentDir);
-            const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", {
-              dirPath: parentDir,
-            });
-            this.dirCache.set(parentDir, entries);
-            this.expandedDirs.add(folderPath);
-            this.dirCache.set(folderPath, []);
-            this.renderWorkspaceTree();
-          } catch (err) {
-            await message(t("ctx.folderCreateFail", { err: String(err) }), {
-              title: "LiteMark",
-              kind: "error",
-            });
-          }
-          return;
-        }
-        const finalName = /\.[a-z0-9]+$/i.test(safeName) ? safeName : `${safeName}.md`;
-        const targetPath = `${baseClean}${sep}${finalName}`;
-        try {
-          const check = await invoke<FileReadResult>("read_markdown_file", { path: targetPath });
-          if (!check.exists) {
-            await invoke("write_markdown_file", {
-              path: targetPath,
-              content: "",
-              encoding: this.settings.defaultEncoding,
-              lineEnding: this.settings.defaultLineEnding,
-            });
-            this.dirCache.delete(parentDir);
-            const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", {
-              dirPath: parentDir,
-            });
-            this.dirCache.set(parentDir, entries);
-            this.renderWorkspaceTree();
-          }
-          await this.openFilePath(targetPath);
-        } catch (err) {
-          await message(String(err), { title: "LiteMark", kind: "error" });
-        }
-      };
-      input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          void finishNew(true);
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          void finishNew(false);
-        }
-      });
-      input.addEventListener("blur", () => void finishNew(false));
-      this.elWsTree.appendChild(input);
-      window.setTimeout(() => input.focus(), 0);
-    };
-
-    const activePath = this.store.getActiveTab()?.filePath?.toLowerCase() ?? null;
-    const filter = this.wsFilterQuery.trim().toLowerCase();
-    let renderedCount = 0;
-
-    const appendEntries = (dirPath: string, depth: number) => {
-      appendPendingInput(dirPath, depth);
-      const entries = this.dirCache.get(dirPath) ?? [];
-      for (const entry of entries) {
-        if (entry.isDir) {
-          const expanded = this.expandedDirs.has(entry.path);
-          const subEntries = this.dirCache.get(entry.path) ?? [];
-          const hasFilterMatch =
-            !filter ||
-            entry.name.toLowerCase().includes(filter) ||
-            (expanded && subEntries.some((s) => s.name.toLowerCase().includes(filter)));
-          if (!hasFilterMatch) continue;
-
-          const row = document.createElement("div");
-          row.className = "ws-entry";
-          row.style.paddingLeft = `${8 + depth * 12}px`;
-          row.title = entry.path;
-          row.innerHTML = `${expanded ? WS_CHEVRON_DOWN_SVG : WS_CHEVRON_RIGHT_SVG}${WS_FOLDER_ICON_SVG}<span class="ws-entry-label"></span>`;
-          row.querySelector<HTMLElement>(".ws-entry-label")!.textContent = entry.name;
-          row.addEventListener("click", async () => {
-            if (this.expandedDirs.has(entry.path)) {
-              this.expandedDirs.delete(entry.path);
-            } else {
-              this.expandedDirs.add(entry.path);
-              if (!this.dirCache.has(entry.path)) {
-                try {
-                  const loaded = await invoke<WorkspaceEntry[]>("list_workspace_entries", {
-                    dirPath: entry.path,
-                  });
-                  this.dirCache.set(entry.path, loaded);
-                } catch {
-                  this.dirCache.set(entry.path, []);
-                }
-              }
-            }
-            this.renderWorkspaceTree();
-          });
-          row.addEventListener("contextmenu", (e) => this.openFolderContextMenu(e, entry.path));
-          this.elWsTree.appendChild(row);
-          renderedCount++;
-          if (expanded) {
-            appendEntries(entry.path, depth + 1);
-          }
-        } else {
-          if (filter && !entry.name.toLowerCase().includes(filter)) continue;
-          const row = document.createElement("div");
-          const isActive = activePath !== null && entry.path.toLowerCase() === activePath;
-          row.className = "ws-entry" + (isActive ? " active" : "");
-          row.style.paddingLeft = `${16 + depth * 12}px`;
-          row.title = entry.path;
-
-          if (this.wsRenamingPath === entry.path) {
-            const icon = document.createElement("span");
-            icon.className = "ws-entry-icon-wrap";
-            icon.innerHTML = WS_FILE_ICON_SVG;
-            const input = document.createElement("input");
-            input.type = "text";
-            input.className = "ws-entry-rename";
-            input.value = entry.name;
-            let settled = false;
-            const finishRename = async (commit: boolean) => {
-              if (settled) return;
-              settled = true;
-              this.wsRenamingPath = null;
-              if (commit) {
-                await this.renameFileOnDisk(entry.path, input.value, entry.name);
-              } else {
-                this.renderWorkspaceTree();
-              }
-            };
-            input.addEventListener("keydown", (e) => {
-              e.stopPropagation();
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void finishRename(true);
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                void finishRename(false);
-              }
-            });
-            input.addEventListener("blur", () => void finishRename(true));
-            input.addEventListener("click", (e) => e.stopPropagation());
-            row.appendChild(icon);
-            row.appendChild(input);
-            this.elWsTree.appendChild(row);
-            window.requestAnimationFrame(() => {
-              input.focus();
-              const dotIdx = input.value.lastIndexOf(".");
-              input.setSelectionRange(0, dotIdx > 0 ? dotIdx : input.value.length);
-            });
-            renderedCount++;
-            continue;
-          }
-
-          row.innerHTML = `${WS_FILE_ICON_SVG}<span class="ws-entry-label"></span>`;
-          row.querySelector<HTMLElement>(".ws-entry-label")!.textContent = entry.name;
-          row.addEventListener("click", () => void this.openFilePath(entry.path));
-          row.addEventListener("contextmenu", (e) =>
-            this.openWorkspaceFileContextMenu(e, entry.path)
-          );
-          this.elWsTree.appendChild(row);
-          renderedCount++;
-        }
-      }
-    };
-
-    appendEntries(rootDir, 0);
-    if (renderedCount === 0 && !this.wsPendingInput) {
-      const empty = document.createElement("div");
-      empty.className = "toc-empty";
-      empty.textContent = t("ws.emptyMatch");
-      this.elWsTree.appendChild(empty);
     }
   }
 
@@ -2048,7 +1503,7 @@ class LiteMarkApp {
 
       row.addEventListener("click", () => {
         const active = this.store.getActiveTab();
-        if (!this.compareActive && active?.viewMode === "wysiwyg" && item.line) {
+        if (!this.compare.active && active?.viewMode === "wysiwyg" && item.line) {
           this.editor.jumpToLine(item.line);
         } else {
           this.preview.scrollToAnchor(item.id);
@@ -2073,7 +1528,7 @@ class LiteMarkApp {
       return;
     }
     const active = this.store.getActiveTab();
-    if (!this.compareActive && active?.viewMode === "wysiwyg") {
+    if (!this.compare.active && active?.viewMode === "wysiwyg") {
       let activeId = this.currentHeadings[0]?.id ?? "";
       for (const h of this.currentHeadings) {
         if (h.line !== undefined && h.line <= this.cursorPos.line) {
@@ -2116,7 +1571,7 @@ class LiteMarkApp {
     }
 
     const active = this.store.getActiveTab();
-    if (!this.compareActive && active?.viewMode === "preview") {
+    if (!this.compare.active && active?.viewMode === "preview") {
       this.elFloatingBar.classList.add("hidden");
       return;
     }
@@ -2269,7 +1724,7 @@ class LiteMarkApp {
             }, 60);
             if (dropTargetId && this.store.reorderTab(tab.id, dropTargetId, dropAfter)) {
               this.renderTabBar();
-              if (this.compareActive) this.populateCompareSelect();
+              if (this.compare.active) this.compare.populateSelects();
               this.persistSession();
             }
           }
@@ -2387,7 +1842,7 @@ class LiteMarkApp {
       case "file:open-folder": {
         const picked = await openDialog({ directory: true, multiple: false });
         if (typeof picked === "string") {
-          await this.openWorkspaceFolder(picked);
+          await this.ws.openFolder(picked);
         }
         break;
       }
@@ -2465,6 +1920,25 @@ class LiteMarkApp {
         indentLess(this.editor.view);
         this.editor.view.focus();
         break;
+      case "edit:paste-plain": {
+        try {
+          const plain = await navigator.clipboard.readText();
+          if (!plain) break;
+          const ae = document.activeElement;
+          if (ae instanceof HTMLInputElement || ae instanceof HTMLTextAreaElement) {
+            const start = ae.selectionStart ?? ae.value.length;
+            const end = ae.selectionEnd ?? ae.value.length;
+            ae.setRangeText(plain, start, end, "end");
+            ae.dispatchEvent(new Event("input", { bubbles: true }));
+          } else {
+            this.editor.insertPlainText(plain);
+            this.editor.view.focus();
+          }
+        } catch {
+          // Clipboard read permission unavailable
+        }
+        break;
+      }
       case "edit:copy-rich-text": {
         flushActiveTableCell(this.editor.view);
         const sel = this.editor.view.state.selection.main;
@@ -2674,7 +2148,7 @@ class LiteMarkApp {
       case "table:insert": {
         insertTableCommand(this.editor.view, 3, 3);
         const active = this.store.getActiveTab();
-        if (!this.compareActive && active?.viewMode === "wysiwyg") {
+        if (!this.compare.active && active?.viewMode === "wysiwyg") {
           const lineZero =
             this.editor.view.state.doc.lineAt(this.editor.view.state.selection.main.from).number - 1;
           window.requestAnimationFrame(() => focusTableCell(this.editor.view, lineZero, 0, 0));
@@ -2750,30 +2224,26 @@ class LiteMarkApp {
         break;
 
       case "view:wysiwyg":
-        if (this.compareActive) this.toggleCompareMode(false);
+        if (this.compare.active) this.compare.toggle(false);
         this.applyViewMode("wysiwyg");
         break;
       case "view:editor":
-        if (this.compareActive) this.toggleCompareMode(false);
+        if (this.compare.active) this.compare.toggle(false);
         this.applyViewMode("editor");
         break;
       case "view:split":
-        if (this.compareActive) this.toggleCompareMode(false);
+        if (this.compare.active) this.compare.toggle(false);
         this.applyViewMode("split");
         break;
       case "view:preview":
-        if (this.compareActive) this.toggleCompareMode(false);
+        if (this.compare.active) this.compare.toggle(false);
         this.applyViewMode("preview");
         break;
       case "view:compare":
-        this.toggleCompareMode();
+        this.compare.toggle();
         break;
       case "view:sidebar":
-        this.workspaceOpen = !this.workspaceOpen;
-        this.applyWorkspaceSidebarVisibility();
-        if (this.workspaceOpen && this.workspaceDir && !this.dirCache.has(this.workspaceDir)) {
-          void this.openWorkspaceFolder(this.workspaceDir, true);
-        }
+        this.ws.toggle();
         break;
       case "view:toc":
         this.settings.showTocOutline = !this.settings.showTocOutline;
@@ -2795,48 +2265,6 @@ class LiteMarkApp {
 
   private closeAllDropdowns(): void {
     document.querySelectorAll(".dropdown-menu").forEach((el) => el.classList.add("hidden"));
-  }
-
-  private bindCompareSyncScroll(): void {
-    const syncPair = (src: HTMLElement, dst: HTMLElement, who: "left" | "right") => {
-      if (!this.compareActive || !this.compareSyncScroll || this.compareLock) return;
-      const srcMax = Math.max(1, src.scrollHeight - src.clientHeight);
-      const dstMax = Math.max(1, dst.scrollHeight - dst.clientHeight);
-      const ratio = src.scrollTop / srcMax;
-      this.compareLock = who;
-      dst.scrollTop = ratio * dstMax;
-      window.setTimeout(() => {
-        this.compareLock = null;
-      }, 60);
-    };
-
-    const getLeftScroller = () =>
-      this.compareLeftMode === "editor" ? this.editor.view.scrollDOM : this.elPreviewPane;
-    const getRightScroller = () =>
-      this.compareRightMode === "editor"
-        ? this.compareEditor.view.scrollDOM
-        : this.elComparePreviewHost;
-
-    this.editor.view.scrollDOM.addEventListener(
-      "scroll",
-      () => syncPair(this.editor.view.scrollDOM, getRightScroller(), "left"),
-      { passive: true }
-    );
-    this.elPreviewPane.addEventListener(
-      "scroll",
-      () => syncPair(this.elPreviewPane, getRightScroller(), "left"),
-      { passive: true }
-    );
-    this.compareEditor.view.scrollDOM.addEventListener(
-      "scroll",
-      () => syncPair(this.compareEditor.view.scrollDOM, getLeftScroller(), "right"),
-      { passive: true }
-    );
-    this.elComparePreviewHost.addEventListener(
-      "scroll",
-      () => syncPair(this.elComparePreviewHost, getLeftScroller(), "right"),
-      { passive: true }
-    );
   }
 
   private bindUiEvents(): void {
@@ -2963,47 +2391,11 @@ class LiteMarkApp {
       { passive: true }
     );
 
-    // Workspace Folder Sidebar toggle & actions
+    // Workspace Folder Sidebar toggle & events
     this.elBtnSidebarToggle.addEventListener("click", () => {
       void this.executeCommand("view:sidebar");
     });
-    document.getElementById("btn-ws-collapse")!.addEventListener("click", () => {
-      this.workspaceOpen = false;
-      this.applyWorkspaceSidebarVisibility();
-    });
-    document.getElementById("btn-ws-open")!.addEventListener("click", () => {
-      void this.executeCommand("file:open-folder");
-    });
-    document.getElementById("btn-ws-refresh")!.addEventListener("click", async () => {
-      if (!this.workspaceDir) return;
-      const targets = [this.workspaceDir, ...Array.from(this.expandedDirs)];
-      this.dirCache.clear();
-      for (const dirPath of targets) {
-        try {
-          const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath });
-          this.dirCache.set(dirPath, entries);
-        } catch {
-          // Ignore missing subdir
-        }
-      }
-      this.renderWorkspaceTree();
-    });
-    document.getElementById("btn-ws-new")!.addEventListener("click", () => {
-      if (!this.workspaceDir) {
-        void this.executeCommand("file:open-folder");
-        return;
-      }
-      void this.startWorkspaceCreate(this.workspaceDir, "file");
-    });
-    this.elWsTree.addEventListener("contextmenu", (e) => {
-      if (!this.workspaceDir) return;
-      if ((e.target as HTMLElement).closest(".ws-entry")) return;
-      this.openFolderContextMenu(e, this.workspaceDir);
-    });
-    this.elWsFilter.addEventListener("input", () => {
-      this.wsFilterQuery = this.elWsFilter.value;
-      this.renderWorkspaceTree();
-    });
+    this.ws.bindEvents();
 
     // TOC toggle & collapse
     this.elBtnTocToggle.addEventListener("click", () => {
@@ -3015,54 +2407,7 @@ class LiteMarkApp {
       this.applyTocVisibility();
     });
 
-    // Dual-file compare mode events
-    this.elBtnCompareMode.addEventListener("click", () => this.toggleCompareMode());
-    document.getElementById("btn-compare-close")!.addEventListener("click", () => {
-      this.toggleCompareMode(false);
-    });
-    this.elCompareLeftSelect.addEventListener("change", () => {
-      this.activateTab(this.elCompareLeftSelect.value);
-    });
-    this.elCompareRightSelect.addEventListener("change", () => {
-      this.compareRightTabId = this.elCompareRightSelect.value;
-      this.renderCompareRightPane();
-    });
-    document.getElementById("btn-compare-open")!.addEventListener("click", async () => {
-      const picked = await openDialog({
-        multiple: false,
-        filters: [
-          { name: t("dialog.openFilterMd"), extensions: ["md", "markdown", "mdown", "txt"] },
-          { name: t("dialog.openFilterAll"), extensions: ["*"] },
-        ],
-      });
-      if (typeof picked === "string") {
-        const opened = await this.openFilePath(picked, { skipActivate: true });
-        if (opened) {
-          this.compareRightTabId = opened.id;
-          this.populateCompareSelect();
-          this.renderCompareRightPane();
-        }
-      }
-    });
-    document.querySelectorAll<HTMLButtonElement>("[data-left-mode]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        this.compareLeftMode = btn.dataset.leftMode as "editor" | "preview";
-        if (this.compareActive) {
-          this.applyViewMode(this.compareLeftMode);
-          this.renderCompareRightPane();
-        }
-      });
-    });
-    document.querySelectorAll<HTMLButtonElement>("[data-right-mode]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        this.compareRightMode = btn.dataset.rightMode as "editor" | "preview";
-        this.renderCompareRightPane();
-      });
-    });
-    this.elChkCompareSync.addEventListener("change", () => {
-      this.compareSyncScroll = this.elChkCompareSync.checked;
-    });
-    this.bindCompareSyncScroll();
+    this.compare.bindEvents();
 
     // Dropdown toggles
     document.getElementById("btn-export-menu")!.addEventListener("click", (e) => {
@@ -3115,7 +2460,7 @@ class LiteMarkApp {
     // View mode icon buttons
     document.querySelectorAll<HTMLButtonElement>(".seg-icon-btn[data-view]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (this.compareActive) this.toggleCompareMode(false);
+        if (this.compare.active) this.compare.toggle(false);
         this.applyViewMode(btn.dataset.view as ViewMode);
       });
     });
@@ -3138,7 +2483,7 @@ class LiteMarkApp {
       e.preventDefault();
       resizingMode = "single";
     });
-    this.elCompareResizer.addEventListener("mousedown", (e) => {
+    document.getElementById("compare-resizer")!.addEventListener("mousedown", (e) => {
       e.preventDefault();
       resizingMode = "compare";
     });
@@ -3147,14 +2492,14 @@ class LiteMarkApp {
       const rect = this.elWorkspace.getBoundingClientRect();
       if (resizingMode === "workspace") {
         const width = Math.max(160, Math.min(420, Math.round(e.clientX - rect.left)));
-        this.elFolderSidebar.style.width = `${width}px`;
+        this.ws.elSidebar.style.width = `${width}px`;
         return;
       }
       const pct = Math.max(20, Math.min(80, ((e.clientX - rect.left) / rect.width) * 100));
       if (resizingMode === "single") {
         this.applySplitPercent(pct);
       } else {
-        this.compareWidthPct = pct;
+        this.compare.widthPct = pct;
         this.elPrimaryWrap.style.flex = `0 0 ${pct}%`;
       }
     });
@@ -3162,7 +2507,7 @@ class LiteMarkApp {
       if (resizingMode === "single") {
         saveUserSettings(this.settings);
       } else if (resizingMode === "workspace") {
-        const w = parseInt(this.elFolderSidebar.style.width, 10);
+        const w = parseInt(this.ws.elSidebar.style.width, 10);
         if (Number.isFinite(w)) {
           localStorage.setItem("litemark:workspaceWidth", String(w));
         }
@@ -3421,27 +2766,7 @@ class LiteMarkApp {
     });
 
     await listen<string>("workspace-entries-changed", (event) => {
-      if (!this.workspaceDir) return;
-      const changedDir = event.payload;
-      const normChanged = changedDir.replace(/\\/g, "/").toLowerCase();
-      const normRoot = this.workspaceDir.replace(/\\/g, "/").toLowerCase();
-      if (normChanged !== normRoot && !normChanged.startsWith(`${normRoot}/`)) return;
-
-      const matchKey =
-        Array.from(this.expandedDirs).find(
-          (d) => d.replace(/\\/g, "/").toLowerCase() === normChanged
-        ) ?? (normChanged === normRoot ? this.workspaceDir : null);
-
-      this.dirCache.delete(changedDir);
-      if (matchKey) {
-        this.dirCache.delete(matchKey);
-        void invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath: matchKey })
-          .then((entries) => {
-            this.dirCache.set(matchKey, entries);
-            this.renderWorkspaceTree();
-          })
-          .catch(() => {});
-      }
+      this.ws.handleEntriesChanged(event.payload);
     });
 
     const win = getCurrentWindow();
@@ -3494,7 +2819,7 @@ class LiteMarkApp {
           } else {
             const isDir = await invoke<boolean>("is_directory", { path: p }).catch(() => false);
             if (isDir) {
-              await this.openWorkspaceFolder(p);
+              await this.ws.openFolder(p);
             }
           }
         }

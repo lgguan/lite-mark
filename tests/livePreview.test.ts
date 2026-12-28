@@ -598,6 +598,49 @@ describe("livePreview helpers", () => {
       refImgView.destroy();
       refImgHost.remove();
 
+      const perfHost = document.createElement("div");
+      document.body.appendChild(perfHost);
+      const perfDoc = [
+        "# Large Doc",
+        "",
+        "Prose paragraph line to edit cleanly.",
+        "",
+        "```mermaid",
+        "flowchart LR",
+        "  A --> B",
+        "```",
+        "",
+        "Tail prose line.",
+      ].join("\n");
+      const perfView = new EditorView({
+        parent: perfHost,
+        state: EditorState.create({
+          doc: perfDoc,
+          selection: EditorSelection.cursor(0),
+          extensions: [
+            markdown({ base: markdownLanguage }),
+            createLivePreviewExtension({
+              getDocPath: () => null,
+              getTheme: () => "light",
+              onToggleTaskAtLine: vi.fn(),
+              onOpenLink: vi.fn(),
+              onOpenImageLightbox: vi.fn(),
+            }),
+          ],
+        }),
+      });
+      const initialMermaidWidget = perfHost.querySelector(".cm-lp-mermaid-block");
+      expect(initialMermaidWidget).not.toBeNull();
+
+      // Ordinary single-line prose edit outside blocks preserves the cached Mermaid DOM widget
+      const proseLine = perfView.state.doc.line(3);
+      perfView.dispatch({
+        changes: { from: proseLine.to, to: proseLine.to, insert: " updated" },
+      });
+      expect(perfHost.querySelector(".cm-lp-mermaid-block")).toBe(initialMermaidWidget);
+      perfView.destroy();
+      perfHost.remove();
+
       host.remove();
     } finally {
       if (prevTauri === undefined) delete win.__TAURI_INTERNALS__;
