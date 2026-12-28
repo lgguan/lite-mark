@@ -92,6 +92,14 @@ fn read_piped_stdin_text() -> Option<String> {
 
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--install-cli") {
+        let _ = commands::file_ops::ensure_lm_executable();
+        return;
+    }
+    if args.iter().any(|a| a == "--uninstall-cli") {
+        let _ = commands::file_ops::remove_lm_from_user_path();
+        return;
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let mut initial_action = parse_cli_args(&args, &cwd);
 
@@ -141,6 +149,9 @@ pub fn run() {
         .manage(app_state)
         .setup(|app| {
             let _ = std::fs::remove_file(pending_stdin_handoff_path());
+            std::thread::spawn(|| {
+                commands::file_ops::reconcile_nsis_install();
+            });
             let watcher_mgr = FileWatcherManager::new(app.handle().clone());
             let state = app.state::<AppState>();
             if let Ok(mut guard) = state.watcher.lock() {

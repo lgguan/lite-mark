@@ -2,16 +2,16 @@
 .SYNOPSIS
     Install or uninstall LiteMark (`litemark.exe` + `lm.exe`) for the current user without an NSIS installer or admin privileges.
 .DESCRIPTION
-    1. Copies `litemark.exe` to `%LOCALAPPDATA%\Programs\LiteMark` and creates `lm.exe` hardlink.
-    2. Updates User PATH to include `%LOCALAPPDATA%\Programs\LiteMark` (removing `src-tauri\target\release` if previously added).
+    1. Copies `litemark.exe` to `%LOCALAPPDATA%\LiteMark` (same directory as NSIS installer) and creates `lm.exe` hardlink.
+    2. Updates User PATH to include `%LOCALAPPDATA%\LiteMark` (removing legacy `Programs\LiteMark` or `src-tauri\target\release`).
     3. Creates a Start Menu shortcut (`LiteMark.lnk`).
     4. Registers per-user Markdown file associations (.md, .markdown, .mdown), Open With entries,
-       Default Apps registration, and right-click context menu ("使用 LiteMark 打开").
-    5. Registers an Uninstall entry in HKCU so LiteMark appears in Windows Installed Apps.
+       Default Apps registration, and right-click context menu ("使用 LiteMark 打开" / "用 LiteMark 打开工作区").
+    5. Registers an Uninstall entry in HKCU and cleans any stale NSIS/legacy install so only one entry exists.
 #>
 param(
     [string]$SourceExe = "",
-    [string]$InstallDir = "$env:LOCALAPPDATA\Programs\LiteMark",
+    [string]$InstallDir = "$env:LOCALAPPDATA\LiteMark",
     [switch]$CloseRunning,
     [switch]$Uninstall
 )
@@ -128,13 +128,20 @@ function Stop-RunningLiteMarkIfNeeded {
 $extensions = @('.md', '.markdown', '.mdown')
 $progId = 'LiteMark.Markdown'
 $startMenuShortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\LiteMark.lnk'
-$legacyNsisUninstKey = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteMark'
+$legacyScriptDir = Join-Path $env:LOCALAPPDATA 'Programs\LiteMark'
+$nsisUninstKey = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteMark'
 $uninstallRegKey = 'Registry::HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\LiteMark.UserScript'
 
-function Remove-LegacyScriptUninstallKey {
-    $legacy = Get-ItemProperty -Path $legacyNsisUninstKey -ErrorAction SilentlyContinue
-    if ($legacy -and ($legacy.UninstallString -like 'powershell.exe*')) {
-        Remove-Item -Path $legacyNsisUninstKey -Recurse -Force -ErrorAction SilentlyContinue
+function Remove-CompetingInstallEntries {
+    # Keep Installed Apps single-entry and prevent NSIS from misparsing powershell.exe as InstallLocation
+    Remove-Item -Path $nsisUninstKey -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -Path 'Registry::HKEY_CURRENT_USER\Software\litemark' -Recurse -Force -ErrorAction SilentlyContinue
+    $nsisUninstaller = Join-Path $InstallDir 'uninstall.exe'
+    if (Test-Path $nsisUninstaller) {
+        Remove-Item -Path $nsisUninstaller -Force -ErrorAction SilentlyContinue
+    }
+    if (($legacyScriptDir.TrimEnd('\') -ine $InstallDir.TrimEnd('\')) -and (Test-Path $legacyScriptDir)) {
+        Remove-Item -Path $legacyScriptDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -155,9 +162,9 @@ if ($Uninstall) {
     Remove-Item -Path 'Registry::HKEY_CURRENT_USER\Software\LiteMark' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path 'Registry::HKEY_CURRENT_USER\Software\RegisteredApplications' -Name 'LiteMark' -ErrorAction SilentlyContinue
     Remove-Item -Path $uninstallRegKey -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-LegacyScriptUninstallKey
+    Remove-CompetingInstallEntries
     Remove-Item -Path $startMenuShortcut -Force -ErrorAction SilentlyContinue
-    Update-UserPath -AddDir '' -RemoveDirs @($InstallDir)
+    Update-UserPath -AddDir '' -RemoveDirs @($InstallDir, $legacyScriptDir)
     if (Test-Path $InstallDir) {
         Remove-Item -Path $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -186,6 +193,7 @@ if (-not $SourceExe -or -not (Test-Path $SourceExe)) {
 }
 
 Stop-RunningLiteMarkIfNeeded -ActionLabel "安装"
+Remove-CompetingInstallEntries
 
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 $installedMain = Join-Path $InstallDir 'litemark.exe'
@@ -207,6 +215,9 @@ $devReleaseDir = (Resolve-Path (Split-Path -Parent $SourceExe)).Path
 $removeFromPath = @()
 if ($devReleaseDir.TrimEnd('\') -ine $InstallDir.TrimEnd('\')) {
     $removeFromPath += $devReleaseDir
+}
+if ($legacyScriptDir.TrimEnd('\') -ine $InstallDir.TrimEnd('\')) {
+    $removeFromPath += $legacyScriptDir
 }
 Update-UserPath -AddDir $InstallDir -RemoveDirs $removeFromPath
 
@@ -276,8 +287,7 @@ foreach ($ext in $extensions) {
 }
 Set-ItemProperty -Path 'Registry::HKEY_CURRENT_USER\Software\RegisteredApplications' -Name 'LiteMark' -Value 'Software\LiteMark\Capabilities' -Type String
 
-# Installed Apps (Uninstall) entry (kept separate from Tauri NSIS Uninstall\LiteMark so NSIS never misparses UninstallString)
-Remove-LegacyScriptUninstallKey
+# Installed Apps (Uninstall) entry (kept separate from NSIS Uninstall\LiteMark; Remove-CompetingInstallEntries above ensures single-entry)
 New-Item -Path $uninstallRegKey -Force | Out-Null
 Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayName' -Value 'LiteMark'
 Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayVersion' -Value '0.8.0'

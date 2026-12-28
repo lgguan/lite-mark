@@ -1,6 +1,6 @@
-; LiteMark NSIS installer hooks:
-; 1. Detect & prompt to close running `lm.exe` or script-installed instances before install/uninstall.
-; 2. Provision `lm.exe` CLI binary and Explorer folder right-click entries on install, and clean up on uninstall.
+; LiteMark NSIS installer hooks (minimal heuristics-safe pattern):
+; 1. Detect & prompt to close running `lm.exe` or legacy `Programs\LiteMark` instances before install/uninstall.
+; 2. Provision `lm.exe` CLI binary and Markdown / folder right-click entries; PATH & legacy cleanup run on first app start.
 
 !macro NSIS_HOOK_PREINSTALL
   ${If} ${FileExists} "$INSTDIR\lm.exe"
@@ -21,6 +21,15 @@
 
 !macro NSIS_HOOK_POSTINSTALL
   CopyFiles /SILENT "$INSTDIR\${MAINBINARYNAME}.exe" "$INSTDIR\lm.exe"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\LiteMark" "" "使用 LiteMark 打开"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\LiteMark" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.md\shell\LiteMark\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.markdown\shell\LiteMark" "" "使用 LiteMark 打开"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.markdown\shell\LiteMark" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.markdown\shell\LiteMark\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.mdown\shell\LiteMark" "" "使用 LiteMark 打开"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.mdown\shell\LiteMark" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.mdown\shell\LiteMark\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   WriteRegStr HKCU "Software\Classes\Directory\shell\LiteMark" "" "用 LiteMark 打开工作区"
   WriteRegStr HKCU "Software\Classes\Directory\shell\LiteMark" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
   WriteRegStr HKCU "Software\Classes\Directory\shell\LiteMark\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
@@ -37,6 +46,9 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.md\shell\LiteMark"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.markdown\shell\LiteMark"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.mdown\shell\LiteMark"
   DeleteRegKey HKCU "Software\Classes\Directory\shell\LiteMark"
   DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\LiteMark"
 !macroend
