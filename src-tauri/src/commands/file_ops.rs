@@ -33,14 +33,6 @@ pub struct DraftEntry {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CliSetupResult {
-    pub lm_exe_path: String,
-    pub bin_dir: String,
-    pub added_to_path: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct WorkspaceEntry {
     pub name: String,
     pub path: String,
@@ -652,6 +644,163 @@ pub fn replace_workspace_text(
     )
 }
 
+fn strip_note_ext(name: &str) -> &str {
+    for ext in [".markdown", ".mdown", ".md", ".txt"] {
+        if let Some(stripped) = name.strip_suffix(ext) {
+            return stripped;
+        }
+    }
+    name
+}
+
+fn line_references_note(
+    line: &str,
+    target_filename: &str,
+    target_stem: &str,
+    target_rel_path: &str,
+    target_rel_stem: &str,
+) -> bool {
+    let lower = line.to_lowercase();
+
+    // 1. Check [[Wiki]] links
+    let mut scan = lower.as_str();
+    while let Some(open) = scan.find("[[") {
+        let after = &scan[open + 2..];
+        let Some(close) = after.find("]]") else {
+            break;
+        };
+        let raw_inner = &after[..close];
+        let target_part = raw_inner
+            .split('|')
+            .next()
+            .unwrap_or("")
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .replace('\\', "/");
+        let clean = strip_note_ext(target_part.trim_start_matches("./"));
+        if !clean.is_empty()
+            && (clean == target_stem
+                || clean == target_rel_stem
+                || target_rel_stem.ends_with(&format!("/{clean}")))
+        {
+            return true;
+        }
+        scan = &after[close + 2..];
+    }
+
+    // 2. Check standard Markdown [text](dest) links
+    let mut md_scan = lower.as_str();
+    while let Some(open) = md_scan.find("](") {
+        let after = &md_scan[open + 2..];
+        let Some(close) = after.find(')') else {
+            break;
+        };
+        let raw_dest = after[..close].trim();
+        let dest_part = if let Some(stripped) = raw_dest.strip_prefix('<') {
+            stripped.split('>').next().unwrap_or("")
+        } else {
+            raw_dest.split_whitespace().next().unwrap_or("")
+        };
+        let dest_no_anchor = dest_part
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .replace('\\', "/")
+            .replace("%20", " ");
+        if !dest_no_anchor.starts_with("http://")
+            && !dest_no_anchor.starts_with("https://")
+            && !dest_no_anchor.starts_with("mailto:")
+        {
+            let trimmed = dest_no_anchor.trim_start_matches("./");
+            if trimmed == target_filename
+                || trimmed == target_rel_path
+                || trimmed.ends_with(&format!("/{target_filename}"))
+                || trimmed.ends_with(&format!("/{target_rel_path}"))
+            {
+                return true;
+            }
+        }
+        md_scan = &after[close + 1..];
+    }
+
+    false
+}
+
+pub fn find_workspace_backlinks_in_dir(
+    root_path: &str,
+    target_path: &str,
+) -> Result<Vec<WorkspaceSearchHit>, String> {
+    let target_norm = target_path.replace('\\', "/").to_lowercase();
+    let root_norm = root_path
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase();
+    let target_filename = target_norm
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if target_filename.is_empty() {
+        return Ok(Vec::new());
+    }
+    let target_stem = strip_note_ext(&target_filename).to_string();
+    let target_rel_path = target_norm
+        .strip_prefix(&format!("{root_norm}/"))
+        .unwrap_or(&target_filename)
+        .to_string();
+    let target_rel_stem = strip_note_ext(&target_rel_path).to_string();
+
+    let files = list_workspace_files_recursive(root_path.to_string(), Some(2000))?;
+    let mut hits: Vec<WorkspaceSearchHit> = Vec::new();
+
+    for file in files {
+        if file.path.replace('\\', "/").to_lowercase() == target_norm {
+            continue;
+        }
+        if let Ok(meta) = fs::metadata(&file.path) {
+            if meta.len() > 2 * 1024 * 1024 {
+                continue;
+            }
+        }
+        let Ok(bytes) = fs::read(&file.path) else {
+            continue;
+        };
+        let (text, _, _) = decode_markdown_bytes(&bytes);
+        for (idx, line_str) in text.lines().enumerate() {
+            if line_references_note(
+                line_str,
+                &target_filename,
+                &target_stem,
+                &target_rel_path,
+                &target_rel_stem,
+            ) {
+                let snippet: String = line_str.trim().chars().take(120).collect();
+                hits.push(WorkspaceSearchHit {
+                    path: file.path.clone(),
+                    rel_path: file.name.clone(),
+                    line: (idx + 1) as u32,
+                    snippet,
+                });
+                if hits.len() >= 100 {
+                    return Ok(hits);
+                }
+            }
+        }
+    }
+
+    Ok(hits)
+}
+
+#[tauri::command]
+pub fn find_workspace_backlinks(
+    root_path: String,
+    target_path: String,
+) -> Result<Vec<WorkspaceSearchHit>, String> {
+    find_workspace_backlinks_in_dir(&root_path, &target_path)
+}
+
 pub fn sanitize_image_filename(name: &str) -> String {
     let base = Path::new(name)
         .file_name()
@@ -781,228 +930,6 @@ fn prune_drafts_in_dir(dir: &Path, active_tab_ids: &[String]) -> Result<usize, S
 #[tauri::command]
 pub fn prune_drafts(active_tab_ids: Vec<String>) -> Result<usize, String> {
     prune_drafts_in_dir(&drafts_dir(), &active_tab_ids)
-}
-
-pub fn merge_user_path_entries(
-    existing: &str,
-    add_dir: Option<&str>,
-    remove_dirs: &[&str],
-) -> (String, bool) {
-    let normalize = |s: &str| s.trim().trim_end_matches(['\\', '/']).to_ascii_lowercase();
-    let remove_set: Vec<String> = remove_dirs
-        .iter()
-        .map(|s| normalize(s))
-        .filter(|s| !s.is_empty())
-        .collect();
-    let add_norm = add_dir.map(normalize).filter(|s| !s.is_empty());
-
-    let mut filtered: Vec<String> = Vec::new();
-    let mut has_add = false;
-    let mut removed_any = false;
-
-    for part in existing.split(';') {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let norm = normalize(trimmed);
-        if remove_set.iter().any(|r| r == &norm) {
-            removed_any = true;
-            continue;
-        }
-        if add_norm.as_deref() == Some(norm.as_str()) {
-            if !has_add {
-                filtered.push(trimmed.to_string());
-                has_add = true;
-            }
-            continue;
-        }
-        filtered.push(trimmed.to_string());
-    }
-
-    let mut added_now = false;
-    if let (Some(a), false) = (add_dir, has_add) {
-        let trimmed = a.trim();
-        if !trimmed.is_empty() {
-            filtered.push(trimmed.to_string());
-            added_now = true;
-        }
-    }
-
-    (filtered.join(";"), added_now || removed_any)
-}
-
-#[cfg(windows)]
-fn update_user_path_env(add_dir: Option<&Path>, remove_dirs: &[PathBuf]) -> Result<bool, String> {
-    use windows::core::w;
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, LPARAM, WPARAM};
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-        KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_VALUE_TYPE,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
-    };
-
-    unsafe {
-        let mut hkey = HKEY::default();
-        let open_res = RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            w!("Environment"),
-            Some(0),
-            KEY_READ | KEY_WRITE,
-            &mut hkey,
-        );
-        if open_res.is_err() {
-            return Err(format!("打开 HKCU\\Environment 失败: {:?}", open_res));
-        }
-
-        let mut val_type = REG_VALUE_TYPE::default();
-        let mut byte_len: u32 = 0;
-        let size_res = RegQueryValueExW(
-            hkey,
-            w!("Path"),
-            None,
-            Some(&mut val_type),
-            None,
-            Some(&mut byte_len),
-        );
-
-        let existing = if size_res.is_ok() && byte_len >= 2 {
-            let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
-            let read_res = RegQueryValueExW(
-                hkey,
-                w!("Path"),
-                None,
-                Some(&mut val_type),
-                Some(buf.as_mut_ptr() as *mut u8),
-                Some(&mut byte_len),
-            );
-            if read_res.is_ok() {
-                let u16_len = (byte_len as usize / 2).min(buf.len());
-                let slice = &buf[..u16_len];
-                let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-                String::from_utf16_lossy(&slice[..end])
-            } else {
-                String::new()
-            }
-        } else if size_res.0 == ERROR_FILE_NOT_FOUND.0 {
-            String::new()
-        } else {
-            String::new()
-        };
-
-        let add_str = add_dir.map(|p| p.to_string_lossy().into_owned());
-        let rem_strs: Vec<String> = remove_dirs
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        let rem_refs: Vec<&str> = rem_strs.iter().map(|s| s.as_str()).collect();
-        let (next_path, changed) = merge_user_path_entries(&existing, add_str.as_deref(), &rem_refs);
-
-        if changed {
-            let wide: Vec<u16> = next_path.encode_utf16().chain(std::iter::once(0)).collect();
-            let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
-            let set_res = RegSetValueExW(hkey, w!("Path"), Some(0), REG_EXPAND_SZ, Some(bytes));
-            let _ = RegCloseKey(hkey);
-            if set_res.is_err() {
-                return Err(format!("写入用户 PATH 失败: {:?}", set_res));
-            }
-            let env_w = w!("Environment");
-            let _ = SendMessageTimeoutW(
-                HWND_BROADCAST,
-                WM_SETTINGCHANGE,
-                WPARAM(0),
-                LPARAM(env_w.as_ptr() as isize),
-                SMTO_ABORTIFHUNG,
-                2000,
-                None,
-            );
-            Ok(true)
-        } else {
-            let _ = RegCloseKey(hkey);
-            Ok(false)
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn update_user_path_env(_add_dir: Option<&Path>, _remove_dirs: &[PathBuf]) -> Result<bool, String> {
-    Ok(false)
-}
-
-fn legacy_cli_dirs(current_bin_dir: &Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let legacy = PathBuf::from(local).join("Programs").join("LiteMark");
-        if legacy != current_bin_dir {
-            dirs.push(legacy);
-        }
-    }
-    dirs
-}
-
-/// Create `lm.exe` next to `litemark.exe` (hardlink or copy) and register its directory in User PATH.
-#[tauri::command]
-pub fn ensure_lm_executable() -> Result<CliSetupResult, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let bin_dir = exe
-        .parent()
-        .ok_or_else(|| "无法获取程序目录".to_string())?;
-    let lm_exe = bin_dir.join("lm.exe");
-    if !lm_exe.exists() {
-        if fs::hard_link(&exe, &lm_exe).is_err() {
-            fs::copy(&exe, &lm_exe).map_err(|e| format!("创建 lm.exe 失败: {e}"))?;
-        }
-    }
-    let stale = legacy_cli_dirs(bin_dir);
-    let added_to_path = update_user_path_env(Some(bin_dir), &stale).unwrap_or(false);
-    Ok(CliSetupResult {
-        lm_exe_path: lm_exe.to_string_lossy().into_owned(),
-        bin_dir: bin_dir.to_string_lossy().into_owned(),
-        added_to_path,
-    })
-}
-
-/// Remove the current executable directory from User PATH (invoked by uninstaller).
-pub fn remove_lm_from_user_path() -> Result<bool, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let bin_dir = exe
-        .parent()
-        .ok_or_else(|| "无法获取程序目录".to_string())?;
-    let mut remove_dirs = legacy_cli_dirs(bin_dir);
-    remove_dirs.push(bin_dir.to_path_buf());
-    update_user_path_env(None, &remove_dirs)
-}
-
-/// Reconcile PATH and legacy script leftovers on startup when running from an NSIS install.
-pub fn reconcile_nsis_install() {
-    let Ok(exe) = std::env::current_exe() else { return; };
-    let Some(bin_dir) = exe.parent() else { return; };
-    if !bin_dir.join("uninstall.exe").exists() {
-        return;
-    }
-
-    let _ = ensure_lm_executable();
-    for dir in legacy_cli_dirs(bin_dir) {
-        if dir.exists() {
-            let _ = fs::remove_dir_all(&dir);
-        }
-    }
-    let legacy_script = bin_dir.join("install-user.ps1");
-    if legacy_script.exists() {
-        let _ = fs::remove_file(&legacy_script);
-    }
-
-    #[cfg(windows)]
-    unsafe {
-        use windows::core::w;
-        use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
-        let _ = RegDeleteTreeW(
-            HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LiteMark.UserScript"),
-        );
-    }
 }
 
 #[tauri::command]
@@ -1405,33 +1332,37 @@ mod tests {
     }
 
     #[test]
-    fn merges_and_removes_user_path_entries_case_insensitively() {
-        let existing = r"C:\Windows\System32;C:\Users\Test\AppData\Local\Programs\LiteMark\;C:\Tools";
-        let (updated, changed) = merge_user_path_entries(
-            existing,
-            Some(r"C:\Users\Test\AppData\Local\LiteMark"),
-            &[r"C:\Users\Test\AppData\Local\Programs\LiteMark"],
-        );
-        assert!(changed);
-        assert_eq!(
-            updated,
-            r"C:\Windows\System32;C:\Tools;C:\Users\Test\AppData\Local\LiteMark"
-        );
+    fn finds_wiki_and_markdown_backlinks_excluding_self() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("litemark_backlinks_{unique}"));
+        fs::create_dir_all(dir.join("docs")).unwrap();
 
-        let (deduped, changed_again) = merge_user_path_entries(
-            &updated,
-            Some(r"c:\users\test\appdata\local\litemark"),
-            &[],
-        );
-        assert!(!changed_again);
-        assert_eq!(deduped, updated);
+        let target = dir.join("docs").join("spec.md");
+        fs::write(&target, "# Spec\nSelf [[spec]] should be ignored\n").unwrap();
+        fs::write(
+            dir.join("index.md"),
+            "Overview\nSee [[spec|Design Spec]] and plain word spec\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("docs").join("guide.md"),
+            "Read [details](./spec.md#goals) first\n",
+        )
+        .unwrap();
 
-        let (removed, did_remove) = merge_user_path_entries(
-            &updated,
-            None,
-            &[r"C:\Users\Test\AppData\Local\LiteMark"],
-        );
-        assert!(did_remove);
-        assert_eq!(removed, r"C:\Windows\System32;C:\Tools");
+        let hits = find_workspace_backlinks_in_dir(
+            &dir.to_string_lossy(),
+            &target.to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 2);
+        let rels: Vec<&str> = hits.iter().map(|h| h.rel_path.as_str()).collect();
+        assert!(rels.contains(&"index.md"));
+        assert!(rels.contains(&"docs/guide.md"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

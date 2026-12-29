@@ -81,7 +81,6 @@
               <button data-cmd="export:pdf" data-i18n="toolbar.exportPdf">导出矢量 PDF...</button>
               <button data-cmd="export:png" data-i18n="toolbar.exportPng">导出长图 PNG...</button>
               <hr />
-              <button data-cmd="export:print" data-i18n="toolbar.print">打印文档...</button>
               <button data-cmd="edit:copy-rich-text" data-i18n="toolbar.copyRichText">复制为富文本（带样式）</button>
             </div>
           </div>
@@ -354,6 +353,14 @@
             </button>
           </div>
           <div id="toc-list" class="toc-list"></div>
+          <div id="backlinks-section" class="backlinks-section">
+            <button id="btn-backlinks-toggle" type="button" class="backlinks-header" aria-expanded="true">
+              <span id="backlinks-chevron" class="backlinks-chevron">▾</span>
+              <span data-i18n="toc.backlinks">反向链接</span>
+              <span id="backlinks-count" class="backlinks-count">0</span>
+            </button>
+            <div id="backlinks-list" class="backlinks-list"></div>
+          </div>
         </aside>
       </main>
 
@@ -370,7 +377,7 @@
           <span id="status-path" class="status-path" data-i18n="status.untitled">未命名草稿</span>
         </div>
         <div class="status-right">
-          <span id="status-cursor">行 1, 列 1</span>
+          <button id="status-cursor" type="button" class="status-btn" title="点击跳转到指定行 (Ctrl+G)" data-i18n-tooltip="status.cursorTip">行 1, 列 1</button>
           <span id="status-stats">0 字符 · 1 行 · 约 1 分钟阅读</span>
           <button id="btn-eol" class="status-btn" title="点击切换换行符" data-i18n-tooltip="status.eolTip">CRLF</button>
           <button id="btn-encoding" class="status-btn" title="点击切换保存编码" data-i18n-tooltip="status.encodingTip">UTF-8</button>
@@ -489,6 +496,25 @@
             </select>
           </label>
           <label class="dialog-row">
+            <span data-i18n="settings.colorScheme">配色风格</span>
+            <select id="set-color-scheme">
+              <option value="github" data-i18n="settings.schemeGithub">GitHub 默认</option>
+              <option value="sepia" data-i18n="settings.schemeSepia">暖纸护眼 (Sepia)</option>
+              <option value="solarized" data-i18n="settings.schemeSolarized">经典 Solarized</option>
+              <option value="nord" data-i18n="settings.schemeNord">北欧霜蓝 (Nord)</option>
+              <option value="dracula" data-i18n="settings.schemeDracula">午夜紫韵 (Dracula)</option>
+              <option value="forest" data-i18n="settings.schemeForest">松林绿意 (Forest)</option>
+            </select>
+          </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.docWidth">正文版心宽度</span>
+            <select id="set-doc-width">
+              <option value="compact" data-i18n="settings.docWidthCompact">紧凑 (740px)</option>
+              <option value="standard" data-i18n="settings.docWidthStandard">标准 (920px)</option>
+              <option value="wide" data-i18n="settings.docWidthWide">全宽 (100%)</option>
+            </select>
+          </label>
+          <label class="dialog-row">
             <span data-i18n="settings.newView">新建空白文档默认视图</span>
             <select id="set-new-view">
               <option value="wysiwyg" data-i18n="settings.viewWysiwygRec">所见即所得（推荐）</option>
@@ -569,9 +595,17 @@
       </div>
     </div>
 
-    <!-- Image Lightbox -->
+    <!-- Image & Mermaid Diagram Lightbox -->
     <div id="lightbox" class="lightbox hidden">
+      <div id="lightbox-controls" class="lightbox-controls hidden">
+        <button id="btn-lb-zoom-out" type="button" class="lb-ctrl-btn" title="缩小" data-i18n-tooltip="lightbox.zoomOut">−</button>
+        <button id="btn-lb-zoom-reset" type="button" class="lb-ctrl-btn" title="重置缩放 (100%)" data-i18n-tooltip="lightbox.zoomReset">100%</button>
+        <button id="btn-lb-zoom-in" type="button" class="lb-ctrl-btn" title="放大" data-i18n-tooltip="lightbox.zoomIn">+</button>
+        <button id="btn-lb-download-svg" type="button" class="lb-ctrl-btn" title="保存为 SVG" data-i18n-tooltip="lightbox.downloadSvg">SVG</button>
+        <button id="btn-lb-close" type="button" class="lb-ctrl-btn" title="关闭 (Esc)" data-i18n-tooltip="lightbox.close">✕</button>
+      </div>
       <img id="lightbox-img" alt="预览大图" />
+      <div id="lightbox-svg-stage" class="lightbox-svg-stage hidden"></div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

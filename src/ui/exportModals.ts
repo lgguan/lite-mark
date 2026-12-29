@@ -10,6 +10,7 @@ import {
   collectExportStylesCss,
   collectThemeVariantCss,
 } from "../preview/previewRenderer";
+import { ColorScheme } from "../state/settingsStore";
 import { ThemeMode } from "../state/tabStore";
 
 export interface ExportDocumentSource {
@@ -21,6 +22,7 @@ export interface ExportDocumentSource {
 export interface ExportModalsDeps {
   getEditorView: () => EditorView;
   getActiveTheme: () => ThemeMode;
+  getColorScheme?: () => ColorScheme;
   getActiveDocument: () => ExportDocumentSource | null;
   renderForExport: (
     source: string,
@@ -135,15 +137,18 @@ export class ExportModalsController {
   private async buildPayload(
     inlineImages: boolean,
     exportTheme: ThemeMode,
-    includeToc = false
+    includeToc = false,
+    schemeOverride?: ColorScheme
   ) {
     const doc = this.deps.getActiveDocument();
     if (!doc) throw new Error(t("export.noActiveDoc"));
 
     const bodyHtml = await this.deps.renderForExport(doc.source, doc.filePath, exportTheme);
+    const needsKatex = bodyHtml.includes("katex");
+    const scheme = schemeOverride ?? this.deps.getColorScheme?.() ?? "github";
     const stylesCss = includeToc
-      ? await collectExportBaseCss()
-      : await collectExportStylesCss(exportTheme);
+      ? await collectExportBaseCss(needsKatex)
+      : await collectExportStylesCss(exportTheme, scheme, needsKatex);
 
     return {
       title: doc.title.replace(/\.[^.]+$/, ""),
@@ -154,8 +159,8 @@ export class ExportModalsController {
       inlineImages,
       lang: getLocale(),
       includeToc,
-      lightStylesCss: includeToc ? collectThemeVariantCss("light") : null,
-      darkStylesCss: includeToc ? collectThemeVariantCss("dark") : null,
+      lightStylesCss: includeToc ? collectThemeVariantCss("light", scheme) : null,
+      darkStylesCss: includeToc ? collectThemeVariantCss("dark", scheme) : null,
     };
   }
 
@@ -296,6 +301,10 @@ export class ExportModalsController {
         <span>${t("export.pdfHeaderFooter")}</span>
         <input id="exp-pdf-hf" type="checkbox" />
       </label>
+      <label class="dialog-row">
+        <span>${t("export.pdfOpenAfter")}</span>
+        <input id="exp-pdf-open" type="checkbox" />
+      </label>
     `;
     this.elModal.classList.remove("hidden");
     this.confirmHandler = async () => {
@@ -311,6 +320,7 @@ export class ExportModalsController {
       const printBackgrounds = (document.getElementById("exp-pdf-bg") as HTMLInputElement).checked;
       const displayHeaderFooter = (document.getElementById("exp-pdf-hf") as HTMLInputElement)
         .checked;
+      const openAfterExport = (document.getElementById("exp-pdf-open") as HTMLInputElement).checked;
 
       this.elModal.classList.add("hidden");
       const doc = this.deps.getActiveDocument();
@@ -321,7 +331,8 @@ export class ExportModalsController {
       });
       if (!outPath) return;
       try {
-        const payload = await this.buildPayload(true, exportTheme);
+        const scheme = exportTheme === "light" ? "github" : undefined;
+        const payload = await this.buildPayload(true, exportTheme, false, scheme);
         await invoke("export_pdf", {
           outputPath: outPath,
           payload,
@@ -331,11 +342,14 @@ export class ExportModalsController {
             marginMm,
             printBackgrounds,
             displayHeaderFooter,
+            openAfterExport,
           },
         });
-        await message(t("export.pdfSuccess", { path: outPath }), {
-          title: t("export.successTitle"),
-        });
+        if (!openAfterExport) {
+          await message(t("export.pdfSuccess", { path: outPath }), {
+            title: t("export.successTitle"),
+          });
+        }
       } catch (err) {
         await message(t("export.pdfFail", { err: String(err) }), {
           title: t("export.failTitle"),

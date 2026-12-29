@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { PreviewRenderer } from "../src/preview/previewRenderer";
+import { PreviewRenderer, collectThemeVariantCss } from "../src/preview/previewRenderer";
 import {
+  COLOR_SCHEMES,
+  DOC_WIDTH_MAP,
   SHORTCUT_ACTIONS,
   buildDefaultShortcuts,
   defaultSettings,
+  loadUserSettings,
   matchesKeyboardShortcut,
+  saveUserSettings,
   shortcutFromKeyboardEvent,
   toCodeMirrorKey,
 } from "../src/state/settingsStore";
@@ -35,10 +39,32 @@ describe("settingsStore shortcuts", () => {
     expect(defaults["view:toc"]).toBe("Ctrl+Shift+O");
     expect(defaults["app:quick-open"]).toBe("Ctrl+P");
     expect(defaults["edit:find-in-workspace"]).toBe("Ctrl+Shift+F");
+    expect(defaults["edit:goto-line"]).toBe("Ctrl+G");
+    expect(defaults["nav:back"]).toBe("Alt+ArrowLeft");
+    expect(defaults["nav:forward"]).toBe("Alt+ArrowRight");
     expect(SHORTCUT_ACTIONS.some((a) => a.id === "view:sidebar" && a.scope === "global")).toBe(true);
     const baseSettings = defaultSettings();
     expect(baseSettings.defaultNewViewMode).toBe("wysiwyg");
     expect(baseSettings.defaultOpenViewMode).toBe("wysiwyg");
+    expect(baseSettings.colorScheme).toBe("github");
+    expect(baseSettings.docWidth).toBe("standard");
+  });
+
+  it("persists all 6 curated color schemes, doc width presets, and emits export theme CSS", () => {
+    expect(COLOR_SCHEMES).toEqual(["github", "sepia", "solarized", "nord", "dracula", "forest"]);
+    expect(DOC_WIDTH_MAP).toEqual({ compact: "740px", standard: "920px", wide: "100%" });
+
+    const next = { ...defaultSettings(), colorScheme: "sepia" as const, docWidth: "wide" as const };
+    saveUserSettings(next);
+    const reloaded = loadUserSettings();
+    expect(reloaded.colorScheme).toBe("sepia");
+    expect(reloaded.docWidth).toBe("wide");
+
+    const sepiaCss = collectThemeVariantCss("light", "sepia");
+    expect(sepiaCss).toContain("#faf4e8");
+    expect(sepiaCss).toContain(".markdown-body");
+
+    localStorage.clear();
   });
 });
 
@@ -89,8 +115,8 @@ describe("footnote anchor jump & return", () => {
     const md = "---\ntitle: Demo\n---\n\n# 第一章\n\n## 1.1 小节\n";
     await renderer.render(md, null, "light");
     expect(headingsSpy).toHaveBeenCalledWith([
-      { id: "第一章", text: "第一章", level: 1 },
-      { id: "11-小节", text: "1.1 小节", level: 2 },
+      { id: "第一章", text: "第一章", level: 1, line: 5 },
+      { id: "11-小节", text: "1.1 小节", level: 2, line: 7 },
     ]);
 
     const exportHtml = await renderer.renderForExport(md, null, "light", true);

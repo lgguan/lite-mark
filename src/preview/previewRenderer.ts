@@ -7,6 +7,7 @@ import hljsLightCss from "highlight.js/styles/github.css?raw";
 import hljsDarkCss from "highlight.js/styles/github-dark.css?raw";
 import previewCssRaw from "../styles/preview.css?raw";
 import { t } from "../i18n";
+import { COLOR_SCHEME_TOKENS, ColorScheme } from "../state/settingsStore";
 import { renderMarkdownToSafeHtml } from "./markdownEngine";
 
 const MERMAID_CACHE_MAX = 64;
@@ -207,6 +208,7 @@ export interface TocHeadingItem {
 export interface PreviewCallbacks {
   onToggleTaskLine: (lineZeroBased: number, checked: boolean) => void;
   onOpenImageLightbox: (src: string) => void;
+  onOpenMermaidLightbox?: (svgMarkup: string) => void;
   onOpenLink?: (href: string) => void;
   onProgrammaticScroll?: () => void;
   onHeadingsUpdated?: (headings: TocHeadingItem[]) => void;
@@ -281,6 +283,13 @@ export class PreviewRenderer {
         return;
       }
 
+      // Mermaid diagram lightbox
+      const mermaidSvg = target.closest(".lm-mermaid-container svg") as SVGElement | null;
+      if (mermaidSvg && this.callbacks.onOpenMermaidLightbox) {
+        this.callbacks.onOpenMermaidLightbox(mermaidSvg.outerHTML);
+        return;
+      }
+
       // Anchor / footnote / external / internal note links
       const link = target.closest("a") as HTMLAnchorElement | null;
       if (link) {
@@ -325,7 +334,8 @@ export class PreviewRenderer {
   public async render(
     source: string,
     docPath: string | null,
-    theme: "light" | "dark"
+    theme: "light" | "dark",
+    lazyMermaid = true
   ): Promise<void> {
     const token = ++this.renderToken;
     const html = renderMarkdownToSafeHtml(source);
@@ -333,7 +343,7 @@ export class PreviewRenderer {
     rewriteDomImageSources(this.container, docPath);
     this.emitHeadings();
 
-    await renderMermaidInElement(this.container, theme, () => token === this.renderToken, true);
+    await renderMermaidInElement(this.container, theme, () => token === this.renderToken, lazyMermaid);
   }
 
   private emitHeadings(): void {
@@ -344,7 +354,13 @@ export class PreviewRenderer {
       const level = parseInt(el.tagName.slice(1), 10);
       const text = (el.textContent ?? "").trim();
       if (el.id && text) {
-        items.push({ id: el.id, text, level });
+        const rawLine = el.getAttribute("data-line-start");
+        const zeroLine = rawLine !== null ? parseInt(rawLine, 10) : NaN;
+        const item: TocHeadingItem = { id: el.id, text, level };
+        if (!Number.isNaN(zeroLine)) {
+          item.line = zeroLine + 1;
+        }
+        items.push(item);
       }
     });
     this.callbacks.onHeadingsUpdated(items);
@@ -513,16 +529,24 @@ export function getThemeStylesCss(theme: "light" | "dark"): {
   };
 }
 
-export function collectThemeVariantCss(theme: "light" | "dark"): string {
+export function collectThemeVariantCss(
+  theme: "light" | "dark",
+  colorScheme: ColorScheme = "github"
+): string {
   const { markdownCss: mdCss, hljsCss: hlCss } = getThemeStylesCss(theme);
-  const varsCss =
-    theme === "dark"
-      ? `:root { --bg-surface: #0d1117; --bg-elevated: #161b22; --bg-hover: #30363d; --border: #30363d; --border-light: #21262d; --text-primary: #e6edf3; --text-secondary: #9da7b3; --text-muted: #7d8590; --accent: #2f81f7; }`
-      : `:root { --bg-surface: #ffffff; --bg-elevated: #f6f8fa; --bg-hover: #eaeef2; --border: #d0d7de; --border-light: #d8dee4; --text-primary: #1f2328; --text-secondary: #59636e; --text-muted: #6e7781; --accent: #0969da; }`;
-  return [varsCss, mdCss, hlCss].join("\n");
+  const tokens = (COLOR_SCHEME_TOKENS[colorScheme] ?? COLOR_SCHEME_TOKENS.github)[theme];
+  const varsCss = `:root { --bg-surface: ${tokens.bgSurface}; --bg-elevated: ${tokens.bgElevated}; --bg-hover: ${tokens.bgHover}; --border: ${tokens.border}; --border-light: ${tokens.borderLight}; --text-primary: ${tokens.textPrimary}; --text-secondary: ${tokens.textSecondary}; --text-muted: ${tokens.textMuted}; --accent: ${tokens.accent}; }`;
+  const schemeOverrideCss =
+    colorScheme !== "github"
+      ? `.markdown-body { background-color: var(--bg-surface) !important; color: var(--text-primary) !important; --bgColor-default: var(--bg-surface); --bgColor-muted: var(--bg-elevated); --fgColor-default: var(--text-primary); --fgColor-muted: var(--text-secondary); --fgColor-accent: var(--accent); --borderColor-default: var(--border-light); --borderColor-muted: var(--border-light); } .markdown-body a { color: var(--accent) !important; } .markdown-body table tr { background-color: var(--bg-surface) !important; border-color: var(--border) !important; } .markdown-body table th, .markdown-body table td { border-color: var(--border) !important; color: var(--text-primary) !important; } .markdown-body pre, .markdown-body code, .markdown-body table tr:nth-child(2n) { background-color: var(--bg-elevated) !important; }`
+      : "";
+  return [varsCss, mdCss, hlCss, schemeOverrideCss].filter(Boolean).join("\n");
 }
 
-export async function collectExportBaseCss(): Promise<string> {
+export async function collectExportBaseCss(includeKatex = true): Promise<string> {
+  if (!includeKatex) {
+    return previewCssRaw;
+  }
   const katexCss = await collectKatexCssWithFonts();
   return [katexCss, previewCssRaw].join("\n");
 }
@@ -530,7 +554,11 @@ export async function collectExportBaseCss(): Promise<string> {
 /**
  * Build clean isolated CSS for standalone HTML / PDF / PNG export without leaking app shell layout rules.
  */
-export async function collectExportStylesCss(theme: "light" | "dark"): Promise<string> {
-  const base = await collectExportBaseCss();
-  return [collectThemeVariantCss(theme), base].join("\n");
+export async function collectExportStylesCss(
+  theme: "light" | "dark",
+  colorScheme: ColorScheme = "github",
+  includeKatex = true
+): Promise<string> {
+  const base = await collectExportBaseCss(includeKatex);
+  return [collectThemeVariantCss(theme, colorScheme), base].join("\n");
 }

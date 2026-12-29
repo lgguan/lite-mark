@@ -51,15 +51,15 @@ import { parseTableAtLine } from "./tableCommands";
 
 const lightEditorTheme = EditorView.theme(
   {
-    "&": { backgroundColor: "#ffffff", color: "#0f172a" },
+    "&": { backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" },
     ".cm-gutters": {
-      backgroundColor: "#f8fafc",
-      color: "#94a3b8",
-      borderRight: "1px solid #e2e8f0",
+      backgroundColor: "var(--bg-elevated)",
+      color: "var(--text-muted)",
+      borderRight: "1px solid var(--border-light)",
     },
-    ".cm-activeLine": { backgroundColor: "rgba(241, 245, 249, 0.6)" },
-    ".cm-activeLineGutter": { backgroundColor: "#e2e8f0" },
-    ".cm-cursor": { borderLeftColor: "#0f172a" },
+    ".cm-activeLine": { backgroundColor: "rgba(148, 163, 184, 0.12)" },
+    ".cm-activeLineGutter": { backgroundColor: "var(--bg-hover)" },
+    ".cm-cursor": { borderLeftColor: "var(--text-primary)" },
     "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
       backgroundColor: "rgba(2, 132, 199, 0.28) !important",
     },
@@ -73,15 +73,15 @@ const lightEditorTheme = EditorView.theme(
 
 const darkEditorTheme = EditorView.theme(
   {
-    "&": { backgroundColor: "#0d1117", color: "#e6edf3" },
+    "&": { backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" },
     ".cm-gutters": {
-      backgroundColor: "#161b22",
-      color: "#6e7681",
-      borderRight: "1px solid #30363d",
+      backgroundColor: "var(--bg-elevated)",
+      color: "var(--text-muted)",
+      borderRight: "1px solid var(--border)",
     },
     ".cm-activeLine": { backgroundColor: "rgba(255, 255, 255, 0.04)" },
-    ".cm-activeLineGutter": { backgroundColor: "#21262d" },
-    ".cm-cursor": { borderLeftColor: "#58a6ff", borderLeftWidth: "2px" },
+    ".cm-activeLineGutter": { backgroundColor: "var(--bg-hover)" },
+    ".cm-cursor": { borderLeftColor: "var(--accent)", borderLeftWidth: "2px" },
     "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
       backgroundColor: "rgba(56, 139, 253, 0.48) !important",
     },
@@ -94,17 +94,17 @@ const darkEditorTheme = EditorView.theme(
 );
 
 const darkHighlightStyle = HighlightStyle.define([
-  { tag: tags.heading, color: "#79c0ff", fontWeight: "bold" },
+  { tag: tags.heading, color: "var(--accent-hover)", fontWeight: "bold" },
   { tag: tags.strong, fontWeight: "bold", color: "#ffa657" },
   { tag: tags.emphasis, fontStyle: "italic", color: "#d2a8ff" },
-  { tag: tags.strikethrough, textDecoration: "line-through", color: "#8b949e" },
-  { tag: tags.link, color: "#58a6ff", textDecoration: "underline" },
-  { tag: tags.url, color: "#79c0ff" },
+  { tag: tags.strikethrough, textDecoration: "line-through", color: "var(--text-muted)" },
+  { tag: tags.link, color: "var(--accent)", textDecoration: "underline" },
+  { tag: tags.url, color: "var(--accent-hover)" },
   { tag: tags.monospace, color: "#a5d6ff" },
-  { tag: tags.quote, color: "#8b949e", fontStyle: "italic" },
+  { tag: tags.quote, color: "var(--text-secondary)", fontStyle: "italic" },
   { tag: tags.keyword, color: "#ff7b72" },
   { tag: tags.string, color: "#a5d6ff" },
-  { tag: tags.comment, color: "#8b949e" },
+  { tag: tags.comment, color: "var(--text-muted)" },
 ]);
 
 export interface FloatingSelectionInfo {
@@ -128,6 +128,7 @@ export interface EditorManagerCallbacks {
   onFloatingToolbarRequest: (info: FloatingSelectionInfo | null) => void;
   onOpenLink?: (href: string) => void;
   onOpenImageLightbox?: (src: string) => void;
+  onOpenMermaidLightbox?: (svgMarkup: string) => void;
   onExecuteCommand?: (cmdId: string) => void;
   onCopyTable?: (tableMd: string) => Promise<boolean> | boolean | void;
   getWikiLinkCandidates?: (query: string) => WikiCompletionCandidate[];
@@ -227,6 +228,7 @@ export class EditorManager {
         this.toggleTaskAtLine(lineZeroBased, checked),
       onOpenLink: (href) => this.callbacks.onOpenLink?.(href),
       onOpenImageLightbox: (src) => this.callbacks.onOpenImageLightbox?.(src),
+      onOpenMermaidLightbox: (svg) => this.callbacks.onOpenMermaidLightbox?.(svg),
       onExecuteCommand: (cmdId) => this.callbacks.onExecuteCommand?.(cmdId),
       onCopyTable: (md) => this.callbacks.onCopyTable?.(md),
     });

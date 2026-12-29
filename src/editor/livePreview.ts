@@ -51,6 +51,7 @@ export interface LivePreviewDeps {
   onToggleTaskAtLine: (lineZeroBased: number, checked: boolean) => void;
   onOpenLink: (href: string) => void;
   onOpenImageLightbox: (src: string) => void;
+  onOpenMermaidLightbox?: (svgMarkup: string) => void;
   onExecuteCommand?: (cmdId: string) => void;
   onCopyTable?: (tableMarkdown: string) => Promise<boolean> | boolean | void;
 }
@@ -562,7 +563,8 @@ class MermaidBlockWidget extends WidgetType {
 
   constructor(
     private code: string,
-    private theme: "light" | "dark"
+    private theme: "light" | "dark",
+    private onOpenLightbox?: (svgMarkup: string) => void
   ) {
     super();
   }
@@ -579,12 +581,34 @@ class MermaidBlockWidget extends WidgetType {
     card.textContent = "Mermaid...";
     wrapper.appendChild(card);
 
+    const attachZoomButton = () => {
+      if (!this.onOpenLightbox || !card.querySelector("svg")) return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cm-lp-mermaid-zoom-btn";
+      btn.textContent = "⤢";
+      btn.title = t("preview.mermaidZoom");
+      btn.setAttribute("aria-label", t("preview.mermaidZoom"));
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const svg = card.querySelector("svg");
+        if (svg) this.onOpenLightbox?.(svg.outerHTML);
+      });
+      card.appendChild(btn);
+    };
+
     let cancelled = false;
     const stopObserve = observeLazyMermaidRender(wrapper, () => {
       if (cancelled || !wrapper.isConnected) return;
       void renderMermaidCached(this.code, this.theme).then((html) => {
         if (!cancelled && wrapper.isConnected) {
           card.innerHTML = html;
+          attachZoomButton();
           view.requestMeasure();
         }
       });
@@ -595,6 +619,7 @@ class MermaidBlockWidget extends WidgetType {
     });
 
     wrapper.addEventListener("mousedown", (e) => {
+      if ((e.target as HTMLElement | null)?.closest(".cm-lp-mermaid-zoom-btn")) return;
       e.preventDefault();
       cancelled = true;
       stopObserve();
@@ -851,7 +876,7 @@ function buildBlockDecorationsFromBlocks(
 
     let widget: WidgetType;
     if (blk.kind === "mermaid") {
-      widget = new MermaidBlockWidget(blk.raw, theme);
+      widget = new MermaidBlockWidget(blk.raw, theme, deps.onOpenMermaidLightbox);
     } else if (blk.kind === "math") {
       widget = new MathWidget(blk.raw, true);
     } else if (blk.kind === "frontmatter") {

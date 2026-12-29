@@ -3,9 +3,188 @@ import type { ThemeMode, ViewMode } from "./tabStore";
 
 export type ThemePreference = "light" | "dark" | "system";
 
+export const COLOR_SCHEMES = [
+  "github",
+  "sepia",
+  "solarized",
+  "nord",
+  "dracula",
+  "forest",
+] as const;
+export type ColorScheme = (typeof COLOR_SCHEMES)[number];
+
+export type DocWidthMode = "compact" | "standard" | "wide";
+
+export const DOC_WIDTH_MAP: Record<DocWidthMode, string> = {
+  compact: "740px",
+  standard: "920px",
+  wide: "100%",
+};
+
+export interface SchemeTokens {
+  bgSurface: string;
+  bgElevated: string;
+  bgHover: string;
+  border: string;
+  borderLight: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  accent: string;
+}
+
+export const COLOR_SCHEME_TOKENS: Record<ColorScheme, { light: SchemeTokens; dark: SchemeTokens }> = {
+  github: {
+    light: {
+      bgSurface: "#ffffff",
+      bgElevated: "#f6f8fa",
+      bgHover: "#eaeef2",
+      border: "#d0d7de",
+      borderLight: "#d8dee4",
+      textPrimary: "#1f2328",
+      textSecondary: "#59636e",
+      textMuted: "#6e7781",
+      accent: "#0969da",
+    },
+    dark: {
+      bgSurface: "#0d1117",
+      bgElevated: "#161b22",
+      bgHover: "#262c36",
+      border: "#30363d",
+      borderLight: "#21262d",
+      textPrimary: "#e6edf3",
+      textSecondary: "#9da7b3",
+      textMuted: "#7d8590",
+      accent: "#2f81f7",
+    },
+  },
+  sepia: {
+    light: {
+      bgSurface: "#faf4e8",
+      bgElevated: "#f2e8d5",
+      bgHover: "#e7d8bc",
+      border: "#d6c3a3",
+      borderLight: "#e5d7be",
+      textPrimary: "#3b2f24",
+      textSecondary: "#6b5744",
+      textMuted: "#8a735c",
+      accent: "#b45309",
+    },
+    dark: {
+      bgSurface: "#1d1916",
+      bgElevated: "#27211d",
+      bgHover: "#352d27",
+      border: "#443930",
+      borderLight: "#332a23",
+      textPrimary: "#e8dfd3",
+      textSecondary: "#b8aa99",
+      textMuted: "#8f8171",
+      accent: "#e08b36",
+    },
+  },
+  solarized: {
+    light: {
+      bgSurface: "#fdf6e3",
+      bgElevated: "#eee8d5",
+      bgHover: "#e2dac3",
+      border: "#d3cbb7",
+      borderLight: "#e5dec9",
+      textPrimary: "#435861",
+      textSecondary: "#657b83",
+      textMuted: "#839496",
+      accent: "#268bd2",
+    },
+    dark: {
+      bgSurface: "#002b36",
+      bgElevated: "#073642",
+      bgHover: "#0d4654",
+      border: "#1f4e5a",
+      borderLight: "#123f4b",
+      textPrimary: "#d8e2e2",
+      textSecondary: "#93a1a1",
+      textMuted: "#6c8085",
+      accent: "#2aa198",
+    },
+  },
+  nord: {
+    light: {
+      bgSurface: "#f4f6f9",
+      bgElevated: "#e5e9f0",
+      bgHover: "#d8dee9",
+      border: "#c5cedb",
+      borderLight: "#d8dee9",
+      textPrimary: "#2e3440",
+      textSecondary: "#4c566a",
+      textMuted: "#6c7890",
+      accent: "#5e81ac",
+    },
+    dark: {
+      bgSurface: "#2e3440",
+      bgElevated: "#3b4252",
+      bgHover: "#434c5e",
+      border: "#4c566a",
+      borderLight: "#3f4758",
+      textPrimary: "#eceff4",
+      textSecondary: "#d8dee9",
+      textMuted: "#9aa5b8",
+      accent: "#88c0d0",
+    },
+  },
+  dracula: {
+    light: {
+      bgSurface: "#f8f7fc",
+      bgElevated: "#efecf8",
+      bgHover: "#e2ddf2",
+      border: "#cfc7e6",
+      borderLight: "#e2dcf2",
+      textPrimary: "#282a36",
+      textSecondary: "#575a72",
+      textMuted: "#7a7d96",
+      accent: "#7c3aed",
+    },
+    dark: {
+      bgSurface: "#282a36",
+      bgElevated: "#21222c",
+      bgHover: "#383b4d",
+      border: "#44475a",
+      borderLight: "#343746",
+      textPrimary: "#f8f8f2",
+      textSecondary: "#c4c7d6",
+      textMuted: "#8d92b0",
+      accent: "#bd93f9",
+    },
+  },
+  forest: {
+    light: {
+      bgSurface: "#f3f7f4",
+      bgElevated: "#e6efe8",
+      bgHover: "#d7e5db",
+      border: "#bfd3c5",
+      borderLight: "#d6e5da",
+      textPrimary: "#1f2e25",
+      textSecondary: "#455c4e",
+      textMuted: "#667f70",
+      accent: "#2f7d57",
+    },
+    dark: {
+      bgSurface: "#161f1b",
+      bgElevated: "#1e2a24",
+      bgHover: "#2a3a32",
+      border: "#34483e",
+      borderLight: "#26362e",
+      textPrimary: "#dceae1",
+      textSecondary: "#a4bcad",
+      textMuted: "#7c9686",
+      accent: "#52b788",
+    },
+  },
+};
+
 export interface UserSettings {
   language: LanguagePreference;
   themePreference: ThemePreference;
+  colorScheme: ColorScheme;
+  docWidth: DocWidthMode;
   defaultNewViewMode: ViewMode;
   defaultOpenViewMode: ViewMode;
   defaultEncoding: "UTF-8" | "UTF-8-BOM" | "GBK";
@@ -38,7 +217,10 @@ export const SHORTCUT_ACTIONS: ShortcutActionMeta[] = [
   { id: "file:close", labelKey: "cmd.file:close", scope: "global", defaultKey: "Ctrl+W" },
   { id: "file:reopen", labelKey: "cmd.file:reopen", scope: "global", defaultKey: "Ctrl+Shift+T" },
   { id: "edit:find-in-workspace", labelKey: "cmd.edit:find-in-workspace", scope: "global", defaultKey: "Ctrl+Shift+F" },
+  { id: "edit:goto-line", labelKey: "cmd.edit:goto-line", scope: "global", defaultKey: "Ctrl+G" },
   { id: "edit:paste-plain", labelKey: "cmd.edit:paste-plain", scope: "global", defaultKey: "Ctrl+Shift+V" },
+  { id: "nav:back", labelKey: "cmd.nav:back", scope: "global", defaultKey: "Alt+ArrowLeft" },
+  { id: "nav:forward", labelKey: "cmd.nav:forward", scope: "global", defaultKey: "Alt+ArrowRight" },
   { id: "app:quick-open", labelKey: "cmd.app:quick-open", scope: "global", defaultKey: "Ctrl+P" },
   { id: "app:palette", labelKey: "cmd.app:palette", scope: "global", defaultKey: "Ctrl+Shift+P" },
   { id: "app:settings", labelKey: "cmd.app:settings", scope: "global", defaultKey: "Ctrl+," },
@@ -122,6 +304,8 @@ export function defaultSettings(): UserSettings {
   return {
     language: "system",
     themePreference: "system",
+    colorScheme: "github",
+    docWidth: "standard",
     defaultNewViewMode: "wysiwyg",
     defaultOpenViewMode: "wysiwyg",
     defaultEncoding: "UTF-8",
@@ -161,6 +345,15 @@ export function loadUserSettings(): UserSettings {
           parsed.language === "zh-CN" || parsed.language === "en-US" || parsed.language === "system"
             ? parsed.language
             : base.language,
+        colorScheme: COLOR_SCHEMES.includes(parsed.colorScheme as ColorScheme)
+          ? (parsed.colorScheme as ColorScheme)
+          : base.colorScheme,
+        docWidth:
+          parsed.docWidth === "compact" ||
+          parsed.docWidth === "standard" ||
+          parsed.docWidth === "wide"
+            ? parsed.docWidth
+            : base.docWidth,
         defaultNewViewMode: normalizeViewMode(
           parsed.defaultNewViewMode ?? parsed.defaultViewMode,
           base.defaultNewViewMode

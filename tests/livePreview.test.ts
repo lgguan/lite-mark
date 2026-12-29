@@ -720,4 +720,24 @@ describe("livePreview helpers", () => {
     view.destroy();
     host.remove();
   });
+
+  it("forwards PreviewRenderer Mermaid SVG click to onOpenMermaidLightbox", () => {
+    const content = document.createElement("article");
+    document.body.appendChild(content);
+    const onOpenMermaidLightbox = vi.fn();
+
+    new PreviewRenderer(content, {
+      onToggleTaskLine: vi.fn(),
+      onOpenImageLightbox: vi.fn(),
+      onOpenMermaidLightbox,
+    });
+
+    content.innerHTML = `<div class="lm-mermaid-container"><svg viewBox="0 0 10 10"><rect width="10" height="10"></rect></svg></div>`;
+    const rect = content.querySelector("rect");
+    rect?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(onOpenMermaidLightbox).toHaveBeenCalledTimes(1);
+    expect(onOpenMermaidLightbox.mock.calls[0][0]).toContain("<svg");
+
+    content.remove();
+  });
 });

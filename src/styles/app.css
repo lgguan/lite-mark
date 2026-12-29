@@ -40,6 +40,191 @@ html[data-theme="dark"] {
   --warn-text: #f2cc60;
 }
 
+/* Curated Color Schemes (Light & Dark variants) */
+html[data-scheme="sepia"][data-theme="light"] {
+  --bg-app: #f5ecdc;
+  --bg-surface: #faf4e8;
+  --bg-elevated: #f2e8d5;
+  --bg-hover: #e7d8bc;
+  --bg-active-tab: #faf4e8;
+  --bg-inactive-tab: #ede0c9;
+  --border: #d6c3a3;
+  --border-light: #e5d7be;
+  --text-primary: #3b2f24;
+  --text-secondary: #6b5744;
+  --text-muted: #8a735c;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+}
+html[data-scheme="sepia"][data-theme="dark"] {
+  --bg-app: #181411;
+  --bg-surface: #1d1916;
+  --bg-elevated: #27211d;
+  --bg-hover: #352d27;
+  --bg-active-tab: #1d1916;
+  --bg-inactive-tab: #27211d;
+  --border: #443930;
+  --border-light: #332a23;
+  --text-primary: #e8dfd3;
+  --text-secondary: #b8aa99;
+  --text-muted: #8f8171;
+  --accent: #e08b36;
+  --accent-hover: #f2a654;
+}
+
+html[data-scheme="solarized"][data-theme="light"] {
+  --bg-app: #f5efdc;
+  --bg-surface: #fdf6e3;
+  --bg-elevated: #eee8d5;
+  --bg-hover: #e2dac3;
+  --bg-active-tab: #fdf6e3;
+  --bg-inactive-tab: #eae3ce;
+  --border: #d3cbb7;
+  --border-light: #e5dec9;
+  --text-primary: #435861;
+  --text-secondary: #657b83;
+  --text-muted: #839496;
+  --accent: #268bd2;
+  --accent-hover: #1d6fa5;
+}
+html[data-scheme="solarized"][data-theme="dark"] {
+  --bg-app: #00232c;
+  --bg-surface: #002b36;
+  --bg-elevated: #073642;
+  --bg-hover: #0d4654;
+  --bg-active-tab: #002b36;
+  --bg-inactive-tab: #073642;
+  --border: #1f4e5a;
+  --border-light: #123f4b;
+  --text-primary: #d8e2e2;
+  --text-secondary: #93a1a1;
+  --text-muted: #6c8085;
+  --accent: #2aa198;
+  --accent-hover: #3bc4b9;
+}
+
+html[data-scheme="nord"][data-theme="light"] {
+  --bg-app: #eceff4;
+  --bg-surface: #f4f6f9;
+  --bg-elevated: #e5e9f0;
+  --bg-hover: #d8dee9;
+  --bg-active-tab: #f4f6f9;
+  --bg-inactive-tab: #e1e6ef;
+  --border: #c5cedb;
+  --border-light: #d8dee9;
+  --text-primary: #2e3440;
+  --text-secondary: #4c566a;
+  --text-muted: #6c7890;
+  --accent: #5e81ac;
+  --accent-hover: #4c6c94;
+}
+html[data-scheme="nord"][data-theme="dark"] {
+  --bg-app: #292e39;
+  --bg-surface: #2e3440;
+  --bg-elevated: #3b4252;
+  --bg-hover: #434c5e;
+  --bg-active-tab: #2e3440;
+  --bg-inactive-tab: #3b4252;
+  --border: #4c566a;
+  --border-light: #3f4758;
+  --text-primary: #eceff4;
+  --text-secondary: #d8dee9;
+  --text-muted: #9aa5b8;
+  --accent: #88c0d0;
+  --accent-hover: #9dd1e0;
+}
+
+html[data-scheme="dracula"][data-theme="light"] {
+  --bg-app: #f3f0fa;
+  --bg-surface: #f8f7fc;
+  --bg-elevated: #efecf8;
+  --bg-hover: #e2ddf2;
+  --bg-active-tab: #f8f7fc;
+  --bg-inactive-tab: #eae5f6;
+  --border: #cfc7e6;
+  --border-light: #e2dcf2;
+  --text-primary: #282a36;
+  --text-secondary: #575a72;
+  --text-muted: #7a7d96;
+  --accent: #7c3aed;
+  --accent-hover: #6d28d9;
+}
+html[data-scheme="dracula"][data-theme="dark"] {
+  --bg-app: #21222c;
+  --bg-surface: #282a36;
+  --bg-elevated: #21222c;
+  --bg-hover: #383b4d;
+  --bg-active-tab: #282a36;
+  --bg-inactive-tab: #21222c;
+  --border: #44475a;
+  --border-light: #343746;
+  --text-primary: #f8f8f2;
+  --text-secondary: #c4c7d6;
+  --text-muted: #8d92b0;
+  --accent: #bd93f9;
+  --accent-hover: #d1b3ff;
+}
+
+html[data-scheme="forest"][data-theme="light"] {
+  --bg-app: #ebf2ed;
+  --bg-surface: #f3f7f4;
+  --bg-elevated: #e6efe8;
+  --bg-hover: #d7e5db;
+  --bg-active-tab: #f3f7f4;
+  --bg-inactive-tab: #e1ece4;
+  --border: #bfd3c5;
+  --border-light: #d6e5da;
+  --text-primary: #1f2e25;
+  --text-secondary: #455c4e;
+  --text-muted: #667f70;
+  --accent: #2f7d57;
+  --accent-hover: #246344;
+}
+html[data-scheme="forest"][data-theme="dark"] {
+  --bg-app: #121a16;
+  --bg-surface: #161f1b;
+  --bg-elevated: #1e2a24;
+  --bg-hover: #2a3a32;
+  --bg-active-tab: #161f1b;
+  --bg-inactive-tab: #1e2a24;
+  --border: #34483e;
+  --border-light: #26362e;
+  --text-primary: #dceae1;
+  --text-secondary: #a4bcad;
+  --text-muted: #7c9686;
+  --accent: #52b788;
+  --accent-hover: #74c69d;
+}
+
+html[data-scheme]:not([data-scheme="github"]) .markdown-body {
+  background-color: var(--bg-surface) !important;
+  color: var(--text-primary) !important;
+  --bgColor-default: var(--bg-surface);
+  --bgColor-muted: var(--bg-elevated);
+  --fgColor-default: var(--text-primary);
+  --fgColor-muted: var(--text-secondary);
+  --fgColor-accent: var(--accent);
+  --borderColor-default: var(--border-light);
+  --borderColor-muted: var(--border-light);
+}
+html[data-scheme]:not([data-scheme="github"]) .markdown-body a {
+  color: var(--accent) !important;
+}
+html[data-scheme]:not([data-scheme="github"]) .markdown-body table tr {
+  background-color: var(--bg-surface) !important;
+  border-color: var(--border) !important;
+}
+html[data-scheme]:not([data-scheme="github"]) .markdown-body table th,
+html[data-scheme]:not([data-scheme="github"]) .markdown-body table td {
+  border-color: var(--border) !important;
+  color: var(--text-primary) !important;
+}
+html[data-scheme]:not([data-scheme="github"]) .markdown-body pre,
+html[data-scheme]:not([data-scheme="github"]) .markdown-body code,
+html[data-scheme]:not([data-scheme="github"]) .markdown-body table tr:nth-child(2n) {
+  background-color: var(--bg-elevated) !important;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -721,7 +906,7 @@ html[data-theme="dark"] .icon-btn.active {
 }
 
 .workspace.view-wysiwyg .editor-pane .cm-content {
-  max-width: 920px;
+  max-width: var(--doc-max-width, 920px);
   margin: 0 auto;
   padding: 24px 32px 64px;
 }
@@ -736,8 +921,103 @@ html[data-theme="dark"] .icon-btn.active {
 }
 
 .workspace.view-preview .primary-panes-inner > .preview-pane .markdown-body {
-  max-width: 920px;
+  max-width: var(--doc-max-width, 920px);
   margin: 0 auto;
+}
+
+/* Collapsible Backlinks inside TOC Sidebar */
+.backlinks-section {
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  max-height: 40%;
+  flex-shrink: 0;
+  background: var(--bg-elevated);
+}
+
+.backlinks-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.backlinks-header:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.backlinks-chevron {
+  font-size: 11px;
+  width: 12px;
+  text-align: center;
+}
+
+.backlinks-count {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.backlinks-list {
+  overflow-y: auto;
+  padding: 4px 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.backlinks-item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-radius: 4px;
+  padding: 5px 7px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.backlinks-item:hover {
+  background: var(--bg-hover);
+}
+
+.backlinks-item-path {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backlinks-item-snippet {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backlinks-empty {
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 /* Collapsible Chapter TOC Sidebar */
@@ -1242,16 +1522,17 @@ html[data-theme="dark"] .icon-btn.active {
   gap: 8px;
 }
 
-/* Lightbox */
+/* Lightbox (Image + Mermaid Diagram) */
 .lightbox {
   position: fixed;
   inset: 0;
   z-index: 200;
-  background: rgba(0, 0, 0, 0.8);
+  background: rgba(0, 0, 0, 0.82);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: zoom-out;
+  overflow: hidden;
 }
 
 .lightbox img {
@@ -1259,6 +1540,55 @@ html[data-theme="dark"] .icon-btn.active {
   max-height: 92vh;
   border-radius: 4px;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+}
+
+.lightbox-controls {
+  position: fixed;
+  top: 16px;
+  right: 20px;
+  z-index: 210;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  cursor: default;
+}
+
+.lb-ctrl-btn {
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lb-ctrl-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+.lightbox-svg-stage {
+  max-width: 92vw;
+  max-height: 86vh;
+  padding: 20px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.5);
+  overflow: auto;
+  cursor: default;
+}
+
+.lightbox-svg-stage svg {
+  display: block;
+  transform-origin: top left;
+  transition: transform 0.12s ease-out;
 }
 
 /* Custom snappy toolbar & titlebar tooltip */
@@ -1543,12 +1873,39 @@ html[data-theme="dark"] .icon-btn.active {
 }
 .cm-lp-math-card,
 .cm-lp-mermaid-card {
+  position: relative;
   text-align: center;
   overflow-x: auto;
 }
 .cm-lp-mermaid-card svg {
   max-width: 100%;
   height: auto;
+}
+.cm-lp-mermaid-zoom-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  z-index: 2;
+}
+.cm-lp-mermaid-card:hover .cm-lp-mermaid-zoom-btn,
+.cm-lp-mermaid-zoom-btn:focus {
+  opacity: 1;
+}
+.cm-lp-mermaid-zoom-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.lm-mermaid-container svg {
+  cursor: zoom-in;
 }
 
 .cm-lp-footnote-ref {
@@ -1896,10 +2253,15 @@ html[data-theme="dark"] .cm-diff-line-mod {
 @media print {
   html,
   body,
+  #app,
   .app-shell,
   #workspace,
-  #primary-pane-wrap {
+  #primary-pane-wrap,
+  .primary-panes-inner {
+    display: block !important;
+    width: auto !important;
     height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
     border: none !important;
     background: #ffffff !important;
@@ -1932,5 +2294,10 @@ html[data-theme="dark"] .cm-diff-line-mod {
     overflow: visible !important;
     padding: 0 !important;
     background: #ffffff !important;
+  }
+  #preview-content.markdown-body {
+    max-width: none !important;
+    background: #ffffff !important;
+    color: #1f2328 !important;
   }
 }

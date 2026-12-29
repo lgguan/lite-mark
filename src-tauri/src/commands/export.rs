@@ -31,6 +31,8 @@ pub struct PdfExportOptions {
     pub margin_mm: f64,
     pub print_backgrounds: bool,
     pub display_header_footer: bool,
+    #[serde(default)]
+    pub open_after_export: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -743,6 +745,7 @@ pub async fn export_pdf(
     payload: ExportPayload,
     options: PdfExportOptions,
 ) -> Result<ExportResult, String> {
+    use tauri_plugin_opener::OpenerExt;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Environment6, ICoreWebView2_2, ICoreWebView2_7,
         COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT,
@@ -763,6 +766,7 @@ pub async fn export_pdf(
     let tx_shared = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
     let tx_invoke = tx_shared.clone();
     let out_path_clone = output_path.clone();
+    let open_after = options.open_after_export;
 
     let invoke_res = win.with_webview(move |platform_wv| {
         let send_err = |msg: String| {
@@ -814,7 +818,7 @@ pub async fn export_pdf(
             let _ = settings.SetPageWidth(w_in);
             let _ = settings.SetPageHeight(h_in);
 
-            let margin_in = (options.margin_mm.max(0.0)) / 25.4;
+            let margin_in = options.margin_mm.max(0.0) / 25.4;
             let _ = settings.SetMarginTop(margin_in);
             let _ = settings.SetMarginBottom(margin_in);
             let _ = settings.SetMarginLeft(margin_in);
@@ -857,6 +861,20 @@ pub async fn export_pdf(
 
     drop(cleanup);
     pdf_res?;
+
+    if open_after {
+        let app_open = app.clone();
+        let open_target = output_path.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            app_open
+                .opener()
+                .open_path(&open_target, None::<&str>)
+                .map_err(|e| format!("PDF 已导出至 {open_target}，但自动打开失败: {e}"))
+        })
+        .await
+        .map_err(|e| format!("PDF 已导出，但调度外部阅读器失败: {e}"))??;
+    }
+
     let bytes_written = fs::metadata(&output_path)
         .map(|m| m.len() as usize)
         .unwrap_or(0);

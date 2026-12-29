@@ -9,15 +9,18 @@ use std::time::Duration;
 use tauri::{Emitter, LogicalSize, Manager, Size, WindowEvent};
 
 use cli::{parse_cli_args, print_to_parent_console, CliLaunchAction, CLI_HELP_TEXT};
-use commands::export::{export_html, export_markdown_portable, export_pdf, export_png};
+use commands::export::{
+    export_html, export_markdown_portable, export_pdf, export_png,
+};
 use commands::file_ops::{
     cleanup_unused_images, clear_draft, create_workspace_folder, decode_markdown_bytes,
-    ensure_lm_executable, is_directory, list_workspace_entries, list_workspace_files_recursive,
+    find_workspace_backlinks, is_directory, list_workspace_entries, list_workspace_files_recursive,
     load_drafts, move_to_trash, prune_drafts, read_markdown_file, rename_markdown_file,
     replace_workspace_text, resolve_data_dir, reveal_in_explorer, save_draft, save_image_asset,
     save_image_from_path, search_workspace_text, unwatch_markdown_file, unwatch_workspace_dir,
     watch_markdown_file, watch_workspace_dir, write_markdown_file,
 };
+use commands::windows_install::ensure_lm_executable;
 use watcher::FileWatcherManager;
 use window_state::{
     load_window_state, save_window_state, window_state_path, WindowState, WindowStateTracker,
@@ -93,11 +96,11 @@ fn read_piped_stdin_text() -> Option<String> {
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--install-cli") {
-        let _ = commands::file_ops::ensure_lm_executable();
+        let _ = commands::windows_install::ensure_lm_executable();
         return;
     }
     if args.iter().any(|a| a == "--uninstall-cli") {
-        let _ = commands::file_ops::remove_lm_from_user_path();
+        let _ = commands::windows_install::remove_lm_from_user_path();
         return;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -150,7 +153,7 @@ pub fn run() {
         .setup(|app| {
             let _ = std::fs::remove_file(pending_stdin_handoff_path());
             std::thread::spawn(|| {
-                commands::file_ops::reconcile_nsis_install();
+                commands::windows_install::reconcile_nsis_install();
             });
             let watcher_mgr = FileWatcherManager::new(app.handle().clone());
             let state = app.state::<AppState>();
@@ -259,6 +262,7 @@ pub fn run() {
             list_workspace_files_recursive,
             search_workspace_text,
             replace_workspace_text,
+            find_workspace_backlinks,
             save_draft,
             load_drafts,
             clear_draft,

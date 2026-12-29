@@ -18,6 +18,9 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "edit:redo", labelKey: "cmd.edit:redo" },
   { id: "edit:find", labelKey: "cmd.edit:find" },
   { id: "edit:find-in-workspace", labelKey: "cmd.edit:find-in-workspace" },
+  { id: "edit:goto-line", labelKey: "cmd.edit:goto-line" },
+  { id: "nav:back", labelKey: "cmd.nav:back" },
+  { id: "nav:forward", labelKey: "cmd.nav:forward" },
   { id: "edit:indent", labelKey: "cmd.edit:indent" },
   { id: "edit:outdent", labelKey: "cmd.edit:outdent" },
   { id: "edit:paste-plain", labelKey: "cmd.edit:paste-plain" },
@@ -28,7 +31,6 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "export:html", labelKey: "cmd.export:html" },
   { id: "export:pdf", labelKey: "cmd.export:pdf" },
   { id: "export:png", labelKey: "cmd.export:png" },
-  { id: "export:print", labelKey: "cmd.export:print" },
   { id: "fmt:bold", labelKey: "cmd.fmt:bold" },
   { id: "fmt:italic", labelKey: "cmd.fmt:italic" },
   { id: "fmt:underline", labelKey: "cmd.fmt:underline" },
@@ -98,6 +100,7 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "view:toc", labelKey: "cmd.view:toc" },
   { id: "view:focus", labelKey: "cmd.view:focus" },
   { id: "view:theme", labelKey: "cmd.view:theme" },
+  { id: "view:cycle-scheme", labelKey: "cmd.view:cycle-scheme" },
 ];
 
 const SLASH_COMMAND_IDS = [
@@ -155,12 +158,13 @@ export interface CommandPaletteDeps {
     caseSensitive: boolean
   ) => Promise<{ filesModified: number; replacements: number }>;
   onOpenFileTarget?: (path: string, line?: number) => void;
+  onGotoLine?: (line: number) => void;
 }
 
-type PaletteMode = "commands" | "quick-open" | "workspace-search";
+type PaletteMode = "commands" | "quick-open" | "workspace-search" | "goto-line";
 
 /**
- * Manages the searchable command palette, Quick Open (Ctrl+P), and Workspace Search overlay.
+ * Manages the searchable command palette, Quick Open (Ctrl+P), Workspace Search, and Go to Line overlay.
  */
 export class CommandPaletteController {
   private elOverlay = document.getElementById("palette-overlay")!;
@@ -173,6 +177,7 @@ export class CommandPaletteController {
   private selectedIndex = 0;
   private mode: PaletteMode = "commands";
   private caseSensitive = false;
+  private gotoMaxLines = 1;
   private quickItems: QuickOpenEntry[] = [];
   private searchResults: QuickOpenEntry[] = [];
   private searchTimer: number | null = null;
@@ -217,6 +222,19 @@ export class CommandPaletteController {
     this.elInput.focus();
   }
 
+  public openGotoLine(maxLines: number, currentLine: number): void {
+    this.mode = "goto-line";
+    this.gotoMaxLines = Math.max(1, maxLines);
+    this.elInput.value = String(Math.max(1, Math.min(currentLine, this.gotoMaxLines)));
+    this.elInput.placeholder = t("palette.gotoPlaceholder", { max: this.gotoMaxLines });
+    this.elReplaceBar?.classList.add("hidden");
+    this.selectedIndex = 0;
+    this.render(this.elInput.value);
+    this.elOverlay.classList.remove("hidden");
+    this.elInput.focus();
+    this.elInput.select();
+  }
+
   private scheduleWorkspaceSearch(query: string, delayMs = 160): void {
     if (this.searchTimer !== null) {
       window.clearTimeout(this.searchTimer);
@@ -244,10 +262,33 @@ export class CommandPaletteController {
       this.renderCommands(query);
     } else if (this.mode === "quick-open") {
       this.renderEntries(this.filterQuickEntries(query), t("palette.noMatches"));
+    } else if (this.mode === "goto-line") {
+      this.renderGotoLine(query);
     } else {
       const emptyMsg = query.trim() ? t("palette.noMatches") : t("palette.searchTypeHint");
       this.renderEntries(this.searchResults, emptyMsg);
     }
+  }
+
+  private renderGotoLine(query: string): void {
+    this.elList.innerHTML = "";
+    const trimmed = query.trim();
+    const num = /^\d+$/.test(trimmed) ? parseInt(trimmed, 10) : NaN;
+    const li = document.createElement("li");
+    if (Number.isInteger(num) && num >= 1 && num <= this.gotoMaxLines) {
+      li.classList.add("selected");
+      const label = document.createElement("span");
+      label.textContent = t("palette.gotoHint", { line: num, max: this.gotoMaxLines });
+      li.appendChild(label);
+      li.addEventListener("click", () => {
+        this.elOverlay.classList.add("hidden");
+        this.deps.onGotoLine?.(num);
+      });
+    } else {
+      li.className = "palette-empty";
+      li.textContent = t("palette.gotoInvalid", { max: this.gotoMaxLines });
+    }
+    this.elList.appendChild(li);
   }
 
   private filterQuickEntries(query: string): QuickOpenEntry[] {

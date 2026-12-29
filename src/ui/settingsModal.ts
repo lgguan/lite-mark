@@ -1,5 +1,7 @@
 import { LanguagePreference, t } from "../i18n";
 import {
+  ColorScheme,
+  DocWidthMode,
   SHORTCUT_ACTIONS,
   ThemePreference,
   UserSettings,
@@ -69,6 +71,8 @@ export class SettingsModalController {
     this.recordingShortcutId = null;
     (document.getElementById("set-language") as HTMLSelectElement).value = settings.language;
     (document.getElementById("set-theme") as HTMLSelectElement).value = settings.themePreference;
+    (document.getElementById("set-color-scheme") as HTMLSelectElement).value = settings.colorScheme;
+    (document.getElementById("set-doc-width") as HTMLSelectElement).value = settings.docWidth;
     (document.getElementById("set-new-view") as HTMLSelectElement).value =
       settings.defaultNewViewMode;
     (document.getElementById("set-open-view") as HTMLSelectElement).value =
@@ -150,6 +154,12 @@ export class SettingsModalController {
       settings.themePreference = (
         document.getElementById("set-theme") as HTMLSelectElement
       ).value as ThemePreference;
+      settings.colorScheme = (
+        document.getElementById("set-color-scheme") as HTMLSelectElement
+      ).value as ColorScheme;
+      settings.docWidth = (
+        document.getElementById("set-doc-width") as HTMLSelectElement
+      ).value as DocWidthMode;
       settings.defaultNewViewMode = (
         document.getElementById("set-new-view") as HTMLSelectElement
       ).value as ViewMode;
