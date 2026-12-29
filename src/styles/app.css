@@ -1077,7 +1077,7 @@ html[data-theme="dark"] .icon-btn.active {
   border-color: var(--accent);
 }
 
-.palette-box input {
+.palette-box > input {
   width: 100%;
   padding: 12px 14px;
   border: none;
@@ -1086,6 +1086,65 @@ html[data-theme="dark"] .icon-btn.active {
   color: var(--text-primary);
   font-size: 14px;
   outline: none;
+}
+
+.palette-replace-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.palette-replace-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+
+.palette-replace-bar input:focus {
+  border-color: var(--accent);
+}
+
+.palette-action-btn {
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.palette-action-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.palette-action-btn.active {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.palette-action-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.palette-action-btn.primary:hover {
+  opacity: 0.92;
+  color: var(--accent-fg);
 }
 
 .palette-list {
@@ -1677,11 +1736,27 @@ html[data-theme="dark"] .icon-btn.active {
   color: var(--text-primary);
   font-size: 12px;
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cm-slash-item-detail {
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cm-slash-item:hover,
 .cm-slash-item.selected {
   background: var(--bg-hover);
   color: var(--accent);
+}
+.cm-lp-wiki-link,
+.lm-wiki-link {
+  text-decoration: underline dashed;
+  text-underline-offset: 3px;
 }
 
 /* Reusable Workspace & Tab Context Menu */

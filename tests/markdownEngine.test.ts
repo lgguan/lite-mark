@@ -93,4 +93,24 @@ describe("markdownEngine", () => {
     const staticToc = generateStaticMarkdownToc(md);
     expect(staticToc).toContain("🚀 Launch E=mc^2");
   });
+
+  it("renders [[Wiki]] links with alias and heading anchors safely", () => {
+    const md = "See [[Design Spec|设计规范]] and [[docs/guide#安装]]";
+    const html = renderMarkdownToSafeHtml(md);
+    expect(html).toContain('class="lm-wiki-link"');
+    expect(html).toContain('data-wiki-target="Design Spec"');
+    expect(html).toContain(">设计规范</a>");
+    expect(html).toContain('data-wiki-target="docs/guide#安装"');
+  });
+
+  it("renders file:/// links inside tables without blocking local file URLs", () => {
+    const md = [
+      "| 产物 | 位置 |",
+      "| --- | --- |",
+      "| 安装包 | [litemark.exe](file:///C:/work/litemark.exe) |",
+    ].join("\n");
+    const html = renderMarkdownToSafeHtml(md);
+    expect(html).toContain('href="file:///C:/work/litemark.exe"');
+    expect(html).toContain(">litemark.exe</a>");
+  });
 });

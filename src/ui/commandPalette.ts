@@ -148,7 +148,12 @@ export interface CommandPaletteDeps {
   onExecute: (cmdId: string) => void;
   onCloseFocus: () => void;
   getQuickOpenItems?: () => Promise<QuickOpenEntry[]>;
-  searchWorkspaceText?: (query: string) => Promise<QuickOpenEntry[]>;
+  searchWorkspaceText?: (query: string, caseSensitive: boolean) => Promise<QuickOpenEntry[]>;
+  onReplaceWorkspaceText?: (
+    query: string,
+    replacement: string,
+    caseSensitive: boolean
+  ) => Promise<{ filesModified: number; replacements: number }>;
   onOpenFileTarget?: (path: string, line?: number) => void;
 }
 
@@ -161,8 +166,13 @@ export class CommandPaletteController {
   private elOverlay = document.getElementById("palette-overlay")!;
   private elInput = document.getElementById("palette-input") as HTMLInputElement;
   private elList = document.getElementById("palette-list")!;
+  private elReplaceBar = document.getElementById("palette-replace-bar") as HTMLDivElement | null;
+  private elReplaceInput = document.getElementById("palette-replace-input") as HTMLInputElement | null;
+  private elCaseBtn = document.getElementById("palette-case-btn") as HTMLButtonElement | null;
+  private elReplaceAllBtn = document.getElementById("palette-replace-all-btn") as HTMLButtonElement | null;
   private selectedIndex = 0;
   private mode: PaletteMode = "commands";
+  private caseSensitive = false;
   private quickItems: QuickOpenEntry[] = [];
   private searchResults: QuickOpenEntry[] = [];
   private searchTimer: number | null = null;
@@ -176,6 +186,7 @@ export class CommandPaletteController {
     this.mode = "commands";
     this.elInput.value = "";
     this.elInput.placeholder = t("palette.placeholder");
+    this.elReplaceBar?.classList.add("hidden");
     this.selectedIndex = 0;
     this.render("");
     this.elOverlay.classList.remove("hidden");
@@ -186,6 +197,7 @@ export class CommandPaletteController {
     this.mode = "quick-open";
     this.elInput.value = "";
     this.elInput.placeholder = t("palette.quickOpenPlaceholder");
+    this.elReplaceBar?.classList.add("hidden");
     this.selectedIndex = 0;
     this.quickItems = (await this.deps.getQuickOpenItems?.()) ?? [];
     this.render("");
@@ -197,11 +209,34 @@ export class CommandPaletteController {
     this.mode = "workspace-search";
     this.elInput.value = "";
     this.elInput.placeholder = t("palette.searchPlaceholder");
+    this.elReplaceBar?.classList.remove("hidden");
     this.selectedIndex = 0;
     this.searchResults = [];
     this.render("");
     this.elOverlay.classList.remove("hidden");
     this.elInput.focus();
+  }
+
+  private scheduleWorkspaceSearch(query: string, delayMs = 160): void {
+    if (this.searchTimer !== null) {
+      window.clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+    if (!query.trim()) {
+      this.searchResults = [];
+      this.render(query);
+      return;
+    }
+    const token = ++this.searchToken;
+    this.searchTimer = window.setTimeout(() => {
+      this.searchTimer = null;
+      void this.deps.searchWorkspaceText?.(query, this.caseSensitive).then((res) => {
+        if (token !== this.searchToken || this.mode !== "workspace-search") return;
+        this.searchResults = res;
+        this.selectedIndex = 0;
+        this.render(this.elInput.value);
+      });
+    }, delayMs);
   }
 
   private render(query: string): void {
@@ -299,26 +334,41 @@ export class CommandPaletteController {
     this.elInput.addEventListener("input", () => {
       this.selectedIndex = 0;
       if (this.mode === "workspace-search") {
-        if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
-        const query = this.elInput.value;
-        if (!query.trim()) {
-          this.searchResults = [];
-          this.render(query);
-          return;
-        }
-        const token = ++this.searchToken;
-        this.searchTimer = window.setTimeout(() => {
-          this.searchTimer = null;
-          void this.deps.searchWorkspaceText?.(query).then((res) => {
-            if (token !== this.searchToken || this.mode !== "workspace-search") return;
-            this.searchResults = res;
-            this.selectedIndex = 0;
-            this.render(this.elInput.value);
-          });
-        }, 160);
+        this.scheduleWorkspaceSearch(this.elInput.value);
         return;
       }
       this.render(this.elInput.value);
+    });
+
+    this.elCaseBtn?.addEventListener("click", () => {
+      this.caseSensitive = !this.caseSensitive;
+      this.elCaseBtn?.classList.toggle("active", this.caseSensitive);
+      if (this.mode === "workspace-search" && this.elInput.value.trim()) {
+        this.scheduleWorkspaceSearch(this.elInput.value, 0);
+      }
+    });
+
+    const runReplaceAll = () => {
+      if (this.mode !== "workspace-search" || !this.deps.onReplaceWorkspaceText) return;
+      const query = this.elInput.value;
+      if (!query.trim()) return;
+      const replacement = this.elReplaceInput?.value ?? "";
+      void this.deps.onReplaceWorkspaceText(query, replacement, this.caseSensitive).then(() => {
+        if (this.mode === "workspace-search") {
+          this.scheduleWorkspaceSearch(this.elInput.value, 0);
+        }
+      });
+    };
+
+    this.elReplaceAllBtn?.addEventListener("click", runReplaceAll);
+    this.elReplaceInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runReplaceAll();
+      } else if (e.key === "Escape") {
+        this.elOverlay.classList.add("hidden");
+        this.deps.onCloseFocus();
+      }
     });
 
     this.elInput.addEventListener("keydown", (e) => {

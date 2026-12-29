@@ -56,6 +56,14 @@ pub struct WorkspaceSearchHit {
     pub snippet: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceReplaceResult {
+    pub files_modified: usize,
+    pub replacements: usize,
+    pub modified_paths: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageCleanupResult {
@@ -461,16 +469,86 @@ pub fn list_workspace_files_recursive(
     Ok(files)
 }
 
+fn replace_literal(
+    text: &str,
+    needle: &str,
+    replacement: &str,
+    case_sensitive: bool,
+) -> (String, usize) {
+    if needle.is_empty() {
+        return (text.to_string(), 0);
+    }
+    if case_sensitive {
+        let count = text.matches(needle).count();
+        if count == 0 {
+            return (text.to_string(), 0);
+        }
+        return (text.replace(needle, replacement), count);
+    }
+
+    let needle_chars: Vec<char> = needle.chars().flat_map(|c| c.to_lowercase()).collect();
+    if needle_chars.is_empty() {
+        return (text.to_string(), 0);
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0usize;
+    let mut cursor = 0usize;
+
+    while cursor < text.len() {
+        let slice = &text[cursor..];
+        let mut match_end_rel: Option<usize> = None;
+        let mut matched_len = 0usize;
+        let mut ci = slice.char_indices();
+
+        'probe: loop {
+            if matched_len == needle_chars.len() {
+                match_end_rel = Some(ci.next().map(|(i, _)| i).unwrap_or(slice.len()));
+                break;
+            }
+            let Some((_, ch)) = ci.next() else {
+                break;
+            };
+            for lc in ch.to_lowercase() {
+                if matched_len >= needle_chars.len() || lc != needle_chars[matched_len] {
+                    break 'probe;
+                }
+                matched_len += 1;
+            }
+        }
+
+        if let Some(end_rel) = match_end_rel {
+            out.push_str(replacement);
+            count += 1;
+            cursor += end_rel;
+        } else if let Some(ch) = slice.chars().next() {
+            out.push(ch);
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    (out, count)
+}
+
 #[tauri::command]
 pub fn search_workspace_text(
     root_path: String,
     query: String,
     max_results: Option<usize>,
+    case_sensitive: Option<bool>,
 ) -> Result<Vec<WorkspaceSearchHit>, String> {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
         return Ok(Vec::new());
     }
+    let sensitive = case_sensitive.unwrap_or(false);
+    let needle = if sensitive {
+        trimmed.to_string()
+    } else {
+        trimmed.to_lowercase()
+    };
     let limit = max_results.unwrap_or(200).clamp(1, 1000);
     let files = list_workspace_files_recursive(root_path, Some(2000))?;
     let mut hits: Vec<WorkspaceSearchHit> = Vec::new();
@@ -486,9 +564,14 @@ pub fn search_workspace_text(
         };
         let (text, _, _) = decode_markdown_bytes(&bytes);
         for (idx, line_str) in text.lines().enumerate() {
-            if line_str.to_lowercase().contains(&needle) {
-                let trimmed = line_str.trim();
-                let snippet: String = trimmed.chars().take(120).collect();
+            let matched = if sensitive {
+                line_str.contains(&needle)
+            } else {
+                line_str.to_lowercase().contains(&needle)
+            };
+            if matched {
+                let trimmed_line = line_str.trim();
+                let snippet: String = trimmed_line.chars().take(120).collect();
                 hits.push(WorkspaceSearchHit {
                     path: file.path.clone(),
                     rel_path: file.name.clone(),
@@ -503,6 +586,70 @@ pub fn search_workspace_text(
     }
 
     Ok(hits)
+}
+
+pub fn replace_workspace_text_in_dir(
+    root_path: &str,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    skip_paths: &[String],
+) -> Result<WorkspaceReplaceResult, String> {
+    if query.is_empty() {
+        return Ok(WorkspaceReplaceResult::default());
+    }
+    let skip_set: std::collections::HashSet<String> = skip_paths
+        .iter()
+        .map(|p| p.replace('\\', "/").to_lowercase())
+        .collect();
+
+    let files = list_workspace_files_recursive(root_path.to_string(), Some(2000))?;
+    let mut result = WorkspaceReplaceResult::default();
+
+    for file in files {
+        let norm_key = file.path.replace('\\', "/").to_lowercase();
+        if skip_set.contains(&norm_key) {
+            continue;
+        }
+        if let Ok(meta) = fs::metadata(&file.path) {
+            if meta.len() > 2 * 1024 * 1024 {
+                continue;
+            }
+        }
+        let Ok(bytes) = fs::read(&file.path) else {
+            continue;
+        };
+        let (text, encoding, line_ending) = decode_markdown_bytes(&bytes);
+        let (updated, count) = replace_literal(&text, query, replacement, case_sensitive);
+        if count == 0 {
+            continue;
+        }
+        let encoded = encode_markdown_text(&updated, &encoding, &line_ending);
+        write_atomic(Path::new(&file.path), &encoded)
+            .map_err(|e| format!("替换文件失败 {}: {e}", file.path))?;
+        result.files_modified += 1;
+        result.replacements += count;
+        result.modified_paths.push(file.path);
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn replace_workspace_text(
+    root_path: String,
+    query: String,
+    replacement: String,
+    case_sensitive: Option<bool>,
+    skip_paths: Option<Vec<String>>,
+) -> Result<WorkspaceReplaceResult, String> {
+    replace_workspace_text_in_dir(
+        &root_path,
+        &query,
+        &replacement,
+        case_sensitive.unwrap_or(false),
+        &skip_paths.unwrap_or_default(),
+    )
 }
 
 pub fn sanitize_image_filename(name: &str) -> String {
@@ -1198,11 +1345,31 @@ mod tests {
         assert_eq!(rels, vec!["a.txt", "b.md", "sub/nested.md"]);
 
         let hits =
-            search_workspace_text(dir.to_string_lossy().into_owned(), "find me".into(), None)
+            search_workspace_text(dir.to_string_lossy().into_owned(), "find me".into(), None, None)
                 .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].rel_path, "sub/nested.md");
         assert_eq!(hits[0].line, 2);
+
+        fs::write(dir.join("open.md"), "Find Me Open\r\n").unwrap();
+        let rep = replace_workspace_text_in_dir(
+            &dir.to_string_lossy(),
+            "find me",
+            "Replaced",
+            false,
+            &[dir.join("open.md").to_string_lossy().into_owned()],
+        )
+        .unwrap();
+        assert_eq!(rep.files_modified, 1);
+        assert_eq!(rep.replacements, 1);
+        assert_eq!(
+            fs::read_to_string(dir.join("sub").join("nested.md")).unwrap(),
+            "Line one\nReplaced Here\nLine three"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("open.md")).unwrap(),
+            "Find Me Open\r\n"
+        );
 
         fs::write(dir.join("tab-keep.json"), "{}").unwrap();
         fs::write(dir.join("tab-stale.json"), "{}").unwrap();

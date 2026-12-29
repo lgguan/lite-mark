@@ -14,6 +14,7 @@ import {
 } from "./tableCommands";
 
 export interface TableWidgetDeps {
+  onOpenLink?: (href: string) => void;
   onExecuteCommand?: (cmdId: string) => void;
   onCopyTable?: (tableMarkdown: string) => Promise<boolean> | boolean | void;
 }
@@ -490,6 +491,21 @@ export class TableEditWidget extends WidgetType {
     const scrollWrap = document.createElement("div");
     scrollWrap.className = "cm-lp-table-scroll markdown-body";
     const tableEl = document.createElement("table");
+    tableEl.addEventListener("click", (e) => {
+      const link = (e.target as HTMLElement | null)?.closest("a");
+      if (!link) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const wikiTarget = link.getAttribute("data-wiki-target");
+      if (wikiTarget) {
+        this.deps?.onOpenLink?.(`[[${wikiTarget}]]`);
+        return;
+      }
+      const href = link.getAttribute("href");
+      if (href) {
+        this.deps?.onOpenLink?.(href);
+      }
+    });
     scrollWrap.appendChild(tableEl);
 
     const parsed = this.parsed ?? {

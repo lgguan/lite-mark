@@ -66,7 +66,7 @@ export interface InlineExtMatch {
   from: number;
   to: number;
   markLen: number;
-  kind: "highlight" | "sup" | "sub" | "math" | "footnoteRef" | "emoji";
+  kind: "highlight" | "sup" | "sub" | "math" | "footnoteRef" | "emoji" | "wikiLink";
   inner: string;
 }
 
@@ -249,6 +249,19 @@ export function findInlineExtMatches(
       matches.push({ from, to, markLen, kind, inner: m[1] });
     }
   };
+
+  // Parse [[wiki]] links first so internal symbols like # or ^ don't collide with sub/sup/footnote
+  const wikiRegex = /\[\[([^\]\n]+)\]\]/g;
+  let wikiMatch: RegExpExecArray | null;
+  while ((wikiMatch = wikiRegex.exec(lineText)) !== null) {
+    const inner = wikiMatch[1];
+    if (!inner.trim() || inner.trim().toLowerCase() === "toc" || inner.includes("[")) continue;
+    const from = lineFrom + wikiMatch.index;
+    const to = from + wikiMatch[0].length;
+    if (used.some((u) => strictRangesOverlap(u.from, u.to, from, to))) continue;
+    used.push({ from, to });
+    matches.push({ from, to, markLen: 2, kind: "wikiLink", inner });
+  }
 
   tryMatch(/==([^=\n]+)==/g, 2, "highlight");
   tryMatch(/(?<!\$)\$([^$\n]+?)\$(?!\$)/g, 1, "math");
@@ -1145,6 +1158,19 @@ function buildViewportInlineDecorations(
           continue;
         }
 
+        if (em.kind === "wikiLink") {
+          decos.push(Decoration.mark({ class: "cm-lp-link cm-lp-wiki-link" }).range(em.from, em.to));
+          if (!selectionOverlapsRange(sel, em.from, em.to)) {
+            const pipeIdx = em.inner.indexOf("|");
+            const prefixEnd = pipeIdx >= 0 ? em.from + 2 + pipeIdx + 1 : em.from + 2;
+            if (prefixEnd < em.to - 2) {
+              addReplace(em.from, prefixEnd, Decoration.replace({}));
+              addReplace(em.to - 2, em.to, Decoration.replace({}));
+            }
+          }
+          continue;
+        }
+
         const cls =
           em.kind === "highlight"
             ? "cm-lp-highlight"
@@ -1336,6 +1362,19 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
               event.preventDefault();
               deps.onOpenLink(m[1] ?? m[2] ?? "");
               return true;
+            }
+          }
+          const wikiRegex = /\[\[([^\]\n]+)\]\]/g;
+          while ((m = wikiRegex.exec(line.text)) !== null) {
+            const from = line.from + m.index;
+            const to = from + m[0].length;
+            if (pos >= from && pos <= to) {
+              const rawTarget = m[1].split("|")[0].trim();
+              if (rawTarget) {
+                event.preventDefault();
+                deps.onOpenLink(`[[${rawTarget}]]`);
+                return true;
+              }
             }
           }
           return false;

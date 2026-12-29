@@ -12,6 +12,7 @@ import hljs from "highlight.js/lib/common";
 import yaml from "js-yaml";
 import DOMPurify from "dompurify";
 import { t } from "../i18n";
+import { parseWikiLinkInner } from "../editor/noteLinks";
 
 type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
 
@@ -228,6 +229,49 @@ function tocPlugin(md: MarkdownIt): void {
   });
 }
 
+function wikiLinkPlugin(md: MarkdownIt): void {
+  md.inline.ruler.before("link", "wiki_link", (state, silent) => {
+    const start = state.pos;
+    if (
+      state.src.charCodeAt(start) !== 0x5b ||
+      state.src.charCodeAt(start + 1) !== 0x5b
+    ) {
+      return false;
+    }
+
+    const closeIdx = state.src.indexOf("]]", start + 2);
+    if (closeIdx === -1) return false;
+
+    const inner = state.src.slice(start + 2, closeIdx);
+    if (!inner || inner.includes("\n") || inner.includes("[")) return false;
+    if (inner.trim().toLowerCase() === "toc") return false;
+
+    if (!silent) {
+      const pipeIdx = inner.indexOf("|");
+      const rawTarget = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+      const parsed = parseWikiLinkInner(inner);
+      const hrefValue = parsed.anchor
+        ? parsed.target
+          ? `${parsed.target}#${parsed.anchor}`
+          : `#${parsed.anchor}`
+        : parsed.target;
+
+      const tokenOpen = state.push("wiki_link_open", "a", 1);
+      tokenOpen.attrSet("class", "lm-wiki-link");
+      tokenOpen.attrSet("href", hrefValue || "#");
+      tokenOpen.attrSet("data-wiki-target", rawTarget);
+
+      const textToken = state.push("text", "", 0);
+      textToken.content = parsed.alias;
+
+      state.push("wiki_link_close", "a", -1);
+    }
+
+    state.pos = closeIdx + 2;
+    return true;
+  });
+}
+
 function lineMappingPlugin(md: MarkdownIt): void {
   md.core.ruler.push("inject_line_numbers", (state) => {
     const offset = typeof state.env?.lineOffset === "number" ? state.env.lineOffset : 0;
@@ -247,6 +291,12 @@ function createMarkdownIt(): MarkdownIt {
     typographer: false,
     breaks: false,
   });
+
+  const defaultValidateLink = md.validateLink.bind(md);
+  md.validateLink = (url: string): boolean => {
+    if (/^file:/i.test(url.trim())) return true;
+    return defaultValidateLink(url);
+  };
 
   md.use(taskLists, { enabled: true, label: true });
   md.use(footnote);
@@ -268,6 +318,7 @@ function createMarkdownIt(): MarkdownIt {
     katexOptions: { throwOnError: false, strict: false },
   });
   md.use(githubAlertsPlugin);
+  md.use(wikiLinkPlugin);
   md.use(lineMappingPlugin);
   md.use(tocPlugin);
 
@@ -359,6 +410,7 @@ export function renderMarkdownToSafeHtml(source: string): string {
       "data-line-start",
       "data-line-end",
       "data-mermaid",
+      "data-wiki-target",
       "type",
       "checked",
       "disabled",
@@ -379,7 +431,7 @@ export function renderMarkdownToSafeHtml(source: string): string {
     FORBID_TAGS: ["script", "iframe", "object", "embed", "form"],
     FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover"],
     ALLOWED_URI_REGEXP:
-      /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|data|asset|blob):|(?:[a-z]:(?:\/|\\|%2f|%5c))|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
+      /^(?:(?:(?:f|ht)tps?|file|mailto|tel|callto|sms|cid|xmpp|matrix|data|asset|blob):|(?:[a-z]:(?:\/|\\|%2f|%5c))|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
   });
 }
 

@@ -89,8 +89,8 @@ describe("livePreview helpers", () => {
     ]);
   });
 
-  it("extracts inline extension marks while skipping code spans", () => {
-    const line = "==hi== and `==skip== :rocket:` plus $x^2$ and H~2~O and 2^3^[^fn1] :smile:";
+  it("extracts inline extension marks including wiki links while skipping code spans", () => {
+    const line = "==hi== and `==skip== :rocket:` plus $x^2$ and H~2~O and 2^3^[^fn1] :smile: [[note#sec|Alias]]";
     const codeStart = line.indexOf("`");
     const codeEnd = line.indexOf("`", codeStart + 1) + 1;
     const matches = findInlineExtMatches(line, 100, [{ from: 100 + codeStart, to: 100 + codeEnd }]);
@@ -102,6 +102,7 @@ describe("livePreview helpers", () => {
       ["sup", "3"],
       ["footnoteRef", "fn1"],
       ["emoji", "😄"],
+      ["wikiLink", "note#sec|Alias"],
     ]);
   });
 
@@ -646,5 +647,77 @@ describe("livePreview helpers", () => {
       if (prevTauri === undefined) delete win.__TAURI_INTERNALS__;
       else win.__TAURI_INTERNALS__ = prevTauri;
     }
+  });
+
+  it("renders wiki link decorations in WYSIWYG and triggers onOpenLink on Ctrl+Click", () => {
+    const onOpenLink = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const doc = "Header line\n\nCheck [[docs/spec|Spec Alias]] here";
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          markdown({ base: markdownLanguage }),
+          createLivePreviewExtension({
+            getDocPath: () => null,
+            getTheme: () => "light",
+            onToggleTaskAtLine: vi.fn(),
+            onOpenLink,
+            onOpenImageLightbox: vi.fn(),
+          }),
+        ],
+      }),
+    });
+
+    const wikiEl = host.querySelector(".cm-lp-wiki-link");
+    expect(wikiEl).not.toBeNull();
+    expect(wikiEl?.textContent).toBe("Spec Alias");
+
+    view.destroy();
+    host.remove();
+  });
+
+  it("renders file:/// links inside WYSIWYG tables as clickable anchors and forwards clicks", () => {
+    const onOpenLink = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const doc = [
+      "Header line",
+      "",
+      "| Item | Path |",
+      "| --- | --- |",
+      "| Exe | [litemark.exe](file:///C:/work/litemark.exe) |",
+    ].join("\n");
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          markdown({ base: markdownLanguage }),
+          createLivePreviewExtension({
+            getDocPath: () => null,
+            getTheme: () => "light",
+            onToggleTaskAtLine: vi.fn(),
+            onOpenLink,
+            onOpenImageLightbox: vi.fn(),
+          }),
+        ],
+      }),
+    });
+
+    const linkEl = host.querySelector(".cm-lp-table-editor a");
+    expect(linkEl).not.toBeNull();
+    expect(linkEl?.textContent).toBe("litemark.exe");
+    expect(linkEl?.getAttribute("href")).toBe("file:///C:/work/litemark.exe");
+
+    linkEl?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(onOpenLink).toHaveBeenCalledWith("file:///C:/work/litemark.exe");
+
+    view.destroy();
+    host.remove();
   });
 });

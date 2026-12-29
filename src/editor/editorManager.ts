@@ -115,6 +115,12 @@ export interface FloatingSelectionInfo {
   inTable: boolean;
 }
 
+export interface WikiCompletionCandidate {
+  label: string;
+  detail?: string;
+  insertText: string;
+}
+
 export interface EditorManagerCallbacks {
   onDocChanged: (state: EditorState, text: string) => void;
   onCursorChanged: (line: number, col: number) => void;
@@ -124,6 +130,7 @@ export interface EditorManagerCallbacks {
   onOpenImageLightbox?: (src: string) => void;
   onExecuteCommand?: (cmdId: string) => void;
   onCopyTable?: (tableMd: string) => Promise<boolean> | boolean | void;
+  getWikiLinkCandidates?: (query: string) => WikiCompletionCandidate[];
 }
 
 export function matchLineStartSlash(
@@ -134,6 +141,20 @@ export function matchLineStartSlash(
   const m = lineText.match(/^(\s*)\/([^\s/]*)$/);
   if (!m) return null;
   return { slashStart: m[1].length, query: m[2] };
+}
+
+export function matchInlineWikiTrigger(
+  lineText: string,
+  cursorInLine: number
+): { wikiStart: number; query: string } | null {
+  const before = lineText.slice(0, cursorInLine);
+  const openIdx = before.lastIndexOf("[[");
+  if (openIdx === -1) return null;
+  const afterOpen = before.slice(openIdx + 2);
+  if (afterOpen.includes("]") || afterOpen.includes("[") || afterOpen.includes("\n")) {
+    return null;
+  }
+  return { wikiStart: openIdx, query: afterOpen };
 }
 
 const PAIR_WRAP_MAP: Record<string, string> = {
@@ -175,8 +196,11 @@ export class EditorManager {
   private lastPointerPos: { x: number; y: number } | null = null;
   private suppressSelectionPopup = false;
   private slashMenuEl: HTMLDivElement | null = null;
-  private slashMatch: { from: number; to: number; query: string } | null = null;
-  private slashItems: CommandItem[] = [];
+  private slashMatch: { kind: "slash" | "wiki"; from: number; to: number; query: string } | null = null;
+  private slashItems: Array<
+    | { kind: "command"; item: CommandItem }
+    | { kind: "wiki"; candidate: WikiCompletionCandidate }
+  > = [];
   private slashIndex = 0;
 
   constructor(
@@ -345,9 +369,7 @@ export class EditorManager {
           if (update.state.selection.main.empty) {
             this.callbacks.onFloatingToolbarRequest(null);
           }
-          if (this.callbacks.onExecuteCommand) {
-            this.updateSlashMenu(update.view);
-          }
+          this.updateSlashMenu(update.view);
         }
       }),
       EditorView.domEventHandlers({
@@ -595,17 +617,26 @@ export class EditorManager {
       return;
     }
     const line = view.state.doc.lineAt(sel.head);
-    const matched = matchLineStartSlash(line.text, sel.head - line.from);
-    if (!matched) {
+    const cursorInLine = sel.head - line.from;
+    const slashMatched = this.callbacks.onExecuteCommand
+      ? matchLineStartSlash(line.text, cursorInLine)
+      : null;
+    const wikiMatched =
+      !slashMatched && this.callbacks.getWikiLinkCandidates
+        ? matchInlineWikiTrigger(line.text, cursorInLine)
+        : null;
+
+    if (!slashMatched && !wikiMatched) {
       this.closeSlashMenu();
       return;
     }
-    // Avoid triggering inside fenced code blocks
+
+    // Avoid triggering inside fenced code blocks or inline code
     let inCode = false;
     let node: { name: string; parent: { name: string; parent: unknown } | null } | null =
       syntaxTree(view.state).resolveInner(sel.head, -1);
     while (node) {
-      if (node.name === "FencedCode" || node.name === "CodeBlock") {
+      if (node.name === "FencedCode" || node.name === "CodeBlock" || node.name === "InlineCode") {
         inCode = true;
         break;
       }
@@ -616,19 +647,35 @@ export class EditorManager {
       return;
     }
 
-    const items = getSlashCommands(matched.query);
-    if (items.length === 0) {
-      this.closeSlashMenu();
-      return;
+    if (slashMatched) {
+      const items = getSlashCommands(slashMatched.query);
+      if (items.length === 0) {
+        this.closeSlashMenu();
+        return;
+      }
+      this.slashMatch = {
+        kind: "slash",
+        from: line.from + slashMatched.slashStart,
+        to: sel.head,
+        query: slashMatched.query,
+      };
+      this.slashItems = items.map((item) => ({ kind: "command", item }));
+    } else if (wikiMatched) {
+      const candidates = this.callbacks.getWikiLinkCandidates?.(wikiMatched.query) ?? [];
+      if (candidates.length === 0) {
+        this.closeSlashMenu();
+        return;
+      }
+      this.slashMatch = {
+        kind: "wiki",
+        from: line.from + wikiMatched.wikiStart,
+        to: sel.head,
+        query: wikiMatched.query,
+      };
+      this.slashItems = candidates.map((candidate) => ({ kind: "wiki", candidate }));
     }
 
-    this.slashMatch = {
-      from: line.from + matched.slashStart,
-      to: sel.head,
-      query: matched.query,
-    };
-    this.slashItems = items;
-    this.slashIndex = Math.min(this.slashIndex, items.length - 1);
+    this.slashIndex = Math.min(this.slashIndex, this.slashItems.length - 1);
     this.renderSlashItems();
 
     const coords = view.coordsAtPos(sel.head);
@@ -650,29 +697,58 @@ export class EditorManager {
   private renderSlashItems(): void {
     const menu = this.ensureSlashMenuEl();
     menu.innerHTML = "";
-    this.slashItems.forEach((item, idx) => {
+    this.slashItems.forEach((entry, idx) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "cm-slash-item" + (idx === this.slashIndex ? " selected" : "");
-      btn.textContent = t(item.labelKey);
+      if (entry.kind === "command") {
+        btn.textContent = t(entry.item.labelKey);
+      } else {
+        const labelSpan = document.createElement("span");
+        labelSpan.textContent = entry.candidate.label;
+        btn.appendChild(labelSpan);
+        if (entry.candidate.detail) {
+          const detailSpan = document.createElement("span");
+          detailSpan.className = "cm-slash-item-detail";
+          detailSpan.textContent = entry.candidate.detail;
+          btn.appendChild(detailSpan);
+        }
+      }
       btn.addEventListener("click", () => {
-        this.acceptSlashCommand(item);
+        this.acceptSlashCommand(entry);
       });
       menu.appendChild(btn);
     });
     menu.querySelector(".cm-slash-item.selected")?.scrollIntoView({ block: "nearest" });
   }
 
-  private acceptSlashCommand(item: CommandItem): void {
+  private acceptSlashCommand(
+    entry:
+      | { kind: "command"; item: CommandItem }
+      | { kind: "wiki"; candidate: WikiCompletionCandidate }
+  ): void {
     const match = this.slashMatch;
     this.closeSlashMenu();
     if (!match) return;
-    this.view.dispatch({
-      changes: { from: match.from, to: match.to, insert: "" },
-      selection: EditorSelection.cursor(match.from),
-      userEvent: "input",
-    });
-    this.view.focus();
-    this.callbacks.onExecuteCommand?.(item.id);
+    if (entry.kind === "command") {
+      this.view.dispatch({
+        changes: { from: match.from, to: match.to, insert: "" },
+        selection: EditorSelection.cursor(match.from),
+        userEvent: "input",
+      });
+      this.view.focus();
+      this.callbacks.onExecuteCommand?.(entry.item.id);
+    } else {
+      const hasClosing =
+        this.view.state.doc.sliceString(match.to, match.to + 2) === "]]";
+      const replaceTo = hasClosing ? match.to + 2 : match.to;
+      const inserted = `[[${entry.candidate.insertText}]]`;
+      this.view.dispatch({
+        changes: { from: match.from, to: replaceTo, insert: inserted },
+        selection: EditorSelection.cursor(match.from + inserted.length),
+        userEvent: "input",
+      });
+      this.view.focus();
+    }
   }
 }

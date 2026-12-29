@@ -207,6 +207,7 @@ export interface TocHeadingItem {
 export interface PreviewCallbacks {
   onToggleTaskLine: (lineZeroBased: number, checked: boolean) => void;
   onOpenImageLightbox: (src: string) => void;
+  onOpenLink?: (href: string) => void;
   onProgrammaticScroll?: () => void;
   onHeadingsUpdated?: (headings: TocHeadingItem[]) => void;
 }
@@ -280,9 +281,15 @@ export class PreviewRenderer {
         return;
       }
 
-      // Anchor / footnote / external links
+      // Anchor / footnote / external / internal note links
       const link = target.closest("a") as HTMLAnchorElement | null;
       if (link) {
+        const wikiTarget = link.getAttribute("data-wiki-target");
+        if (wikiTarget) {
+          e.preventDefault();
+          this.callbacks.onOpenLink?.(`[[${wikiTarget}]]`);
+          return;
+        }
         const href = link.getAttribute("href");
         if (!href) return;
         if (href.startsWith("#")) {
@@ -293,7 +300,10 @@ export class PreviewRenderer {
         if (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("mailto:")) {
           e.preventDefault();
           void openUrl(href);
+          return;
         }
+        e.preventDefault();
+        this.callbacks.onOpenLink?.(href);
       }
     });
 
