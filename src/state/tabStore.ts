@@ -14,6 +14,7 @@ export interface TabDoc {
   viewMode: ViewMode;
   editorState: EditorState;
   externalModified: boolean;
+  readOnly?: boolean;
   scrollTop: number;
 }
 

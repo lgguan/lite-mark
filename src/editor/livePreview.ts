@@ -303,6 +303,7 @@ class EmojiWidget extends WidgetType {
     span.textContent = this.glyph;
     span.title = this.shortcode;
     span.addEventListener("mousedown", (e) => {
+      if (view.state.readOnly) return;
       e.preventDefault();
       const pos = Math.min(view.posAtDOM(span), view.state.doc.length);
       view.dispatch({ selection: EditorSelection.cursor(pos) });
@@ -346,13 +347,18 @@ class TaskCheckboxWidget extends WidgetType {
     return other.checked === this.checked && other.lineZeroBased === this.lineZeroBased;
   }
 
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const input = document.createElement("input");
     input.type = "checkbox";
     input.className = "cm-lp-task-checkbox";
     input.checked = this.checked;
+    input.disabled = view.state.readOnly;
     input.addEventListener("mousedown", (e) => e.stopPropagation());
     input.addEventListener("change", () => {
+      if (view.state.readOnly) {
+        input.checked = this.checked;
+        return;
+      }
       this.onToggle(this.lineZeroBased, input.checked);
     });
     return input;
@@ -468,6 +474,7 @@ class MathWidget extends WidgetType {
       target.textContent = this.latex;
     }
     el.addEventListener("mousedown", (e) => {
+      if (view.state.readOnly) return;
       e.preventDefault();
       const pos = Math.min(view.posAtDOM(el), view.state.doc.length);
       view.dispatch({ selection: EditorSelection.cursor(pos) });
@@ -530,6 +537,7 @@ class HtmlBlockWidget extends WidgetType {
         }
         return;
       }
+      if (view.state.readOnly) return;
       e.preventDefault();
       let pos = Math.min(view.posAtDOM(wrapper), view.state.doc.length);
       const clickedTr = targetEl?.closest("tr");
@@ -620,6 +628,7 @@ class MermaidBlockWidget extends WidgetType {
 
     wrapper.addEventListener("mousedown", (e) => {
       if ((e.target as HTMLElement | null)?.closest(".cm-lp-mermaid-zoom-btn")) return;
+      if (view.state.readOnly) return;
       e.preventDefault();
       cancelled = true;
       stopObserve();
@@ -681,6 +690,7 @@ class ImageWidget extends WidgetType {
     editBadge.className = "cm-lp-image-edit";
     editBadge.textContent = "</>";
     editBadge.addEventListener("mousedown", (e) => {
+      if (view.state.readOnly) return;
       e.preventDefault();
       e.stopPropagation();
       const pos = view.posAtDOM(wrap);
@@ -711,6 +721,7 @@ class EmbeddedImageDefWidget extends WidgetType {
     chip.className = "cm-lp-img-def";
     chip.textContent = t("lp.embeddedImageDef", { id: this.id });
     chip.addEventListener("mousedown", (e) => {
+      if (view.state.readOnly) return;
       e.preventDefault();
       const pos = Math.min(view.posAtDOM(chip), view.state.doc.length);
       view.dispatch({ selection: EditorSelection.cursor(pos) });
@@ -778,6 +789,7 @@ class TocBlockWidget extends WidgetType {
 
     nav.addEventListener("mousedown", (e) => {
       if ((e.target as HTMLElement | null)?.closest("a")) return;
+      if (view.state.readOnly) return;
       e.preventDefault();
       const pos = Math.min(view.posAtDOM(nav), view.state.doc.length);
       view.dispatch({ selection: EditorSelection.cursor(pos) });
@@ -828,16 +840,19 @@ function computeBlockMask(
   blocks: MultiLineBlockCandidate[],
   rawTableRange: { from: number; to: number } | null
 ): string {
+  const isReadOnly = state.readOnly;
   return blocks
     .map((blk) => {
       if (blk.kind === "table") {
         const showRaw =
+          !isReadOnly &&
           rawTableRange !== null &&
           rangesOverlap(rawTableRange.from, rawTableRange.to, blk.from, blk.to) &&
           selectionOverlapsLines(state.selection, state.doc, blk.from, blk.to);
         return `T:${blk.from}:${blk.to}:${showRaw ? 1 : 0}`;
       }
-      const hidden = selectionOverlapsLines(state.selection, state.doc, blk.from, blk.to);
+      const hidden =
+        !isReadOnly && selectionOverlapsLines(state.selection, state.doc, blk.from, blk.to);
       return `${blk.kind[0]}:${blk.from}:${blk.to}:${hidden ? 1 : 0}`;
     })
     .join(",");
@@ -851,11 +866,13 @@ function buildBlockDecorationsFromBlocks(
 ): DecorationSet {
   const decos: Range<Decoration>[] = [];
   const theme = deps.getTheme();
+  const isReadOnly = state.readOnly;
   let cachedHeadings: ExtractedTocHeading[] | null = null;
 
   for (const blk of blocks) {
     if (blk.kind === "table") {
       const showRaw =
+        !isReadOnly &&
         rawTableRange !== null &&
         rangesOverlap(rawTableRange.from, rawTableRange.to, blk.from, blk.to) &&
         selectionOverlapsLines(state.selection, state.doc, blk.from, blk.to);
@@ -870,7 +887,7 @@ function buildBlockDecorationsFromBlocks(
       continue;
     }
 
-    if (selectionOverlapsLines(state.selection, state.doc, blk.from, blk.to)) {
+    if (!isReadOnly && selectionOverlapsLines(state.selection, state.doc, blk.from, blk.to)) {
       continue;
     }
 
@@ -920,6 +937,11 @@ function buildViewportInlineDecorations(
   const state = view.state;
   const doc = state.doc;
   const sel = state.selection;
+  const isReadOnly = state.readOnly;
+  const isRangeRevealed = (from: number, to: number) =>
+    !isReadOnly && selectionOverlapsRange(sel, from, to);
+  const isLinesRevealed = (from: number, to: number) =>
+    !isReadOnly && selectionOverlapsLines(sel, doc, from, to);
   const docPath = deps.getDocPath();
   const decos: Range<Decoration>[] = [];
   const replacedRanges: Array<{ from: number; to: number }> = [];
@@ -970,7 +992,7 @@ function buildViewportInlineDecorations(
         if (node.name === "InlineCode") {
           addProtectedSpan(codeSpans, node.from, node.to);
           decos.push(Decoration.mark({ class: "cm-lp-inline-code" }).range(node.from, node.to));
-          if (!selectionOverlapsRange(sel, node.from, node.to)) {
+          if (!isRangeRevealed(node.from, node.to)) {
             const raw = doc.sliceString(node.from, node.to);
             const openLen = raw.match(/^`+/)?.[0].length ?? 0;
             const closeLen = raw.match(/`+$/)?.[0].length ?? 0;
@@ -990,25 +1012,25 @@ function buildViewportInlineDecorations(
           }
         } else if (node.name === "HeaderMark") {
           const line = doc.lineAt(node.from);
-          if (!selectionOverlapsLines(sel, doc, line.from, line.to)) {
+          if (!isLinesRevealed(line.from, line.to)) {
             const hideTo = doc.sliceString(node.to, node.to + 1) === " " ? node.to + 1 : node.to;
             addReplace(node.from, hideTo, Decoration.replace({}));
           }
         } else if (node.name === "StrongEmphasis") {
           decos.push(Decoration.mark({ class: "cm-lp-strong" }).range(node.from, node.to));
-          if (!selectionOverlapsRange(sel, node.from, node.to)) {
+          if (!isRangeRevealed(node.from, node.to)) {
             addReplace(node.from, node.from + 2, Decoration.replace({}));
             addReplace(node.to - 2, node.to, Decoration.replace({}));
           }
         } else if (node.name === "Emphasis") {
           decos.push(Decoration.mark({ class: "cm-lp-em" }).range(node.from, node.to));
-          if (!selectionOverlapsRange(sel, node.from, node.to)) {
+          if (!isRangeRevealed(node.from, node.to)) {
             addReplace(node.from, node.from + 1, Decoration.replace({}));
             addReplace(node.to - 1, node.to, Decoration.replace({}));
           }
         } else if (node.name === "Strikethrough") {
           decos.push(Decoration.mark({ class: "cm-lp-strike" }).range(node.from, node.to));
-          if (!selectionOverlapsRange(sel, node.from, node.to)) {
+          if (!isRangeRevealed(node.from, node.to)) {
             addReplace(node.from, node.from + 2, Decoration.replace({}));
             addReplace(node.to - 2, node.to, Decoration.replace({}));
           }
@@ -1020,7 +1042,7 @@ function buildViewportInlineDecorations(
           }
         } else if (node.name === "QuoteMark") {
           const line = doc.lineAt(node.from);
-          if (!selectionOverlapsLines(sel, doc, line.from, line.to)) {
+          if (!isLinesRevealed(line.from, line.to)) {
             const hideTo = doc.sliceString(node.to, node.to + 1) === " " ? node.to + 1 : node.to;
             addReplace(node.from, hideTo, Decoration.replace({}));
           }
@@ -1031,14 +1053,14 @@ function buildViewportInlineDecorations(
           const afterMark = doc.sliceString(node.to, Math.min(doc.length, node.to + 6));
           const isTaskLine = /^ \[[ xX]\](?: |$)/.test(afterMark);
           if (isBullet && isTaskLine) {
-            if (!selectionOverlapsLines(sel, doc, line.from, line.to)) {
+            if (!isLinesRevealed(line.from, line.to)) {
               addReplace(node.from, node.to + 1, Decoration.replace({}));
             }
-          } else if (isBullet && !selectionOverlapsLines(sel, doc, line.from, line.to)) {
+          } else if (isBullet && !isLinesRevealed(line.from, line.to)) {
             addReplace(node.from, node.to, Decoration.replace({ widget: new BulletWidget() }));
           }
         } else if (node.name === "TaskMarker") {
-          if (!selectionOverlapsRange(sel, node.from, node.to)) {
+          if (!isRangeRevealed(node.from, node.to)) {
             const markerText = doc.sliceString(node.from, node.to);
             const checked = /\[[xX]\]/.test(markerText);
             const lineZero = doc.lineAt(node.from).number - 1;
@@ -1052,7 +1074,7 @@ function buildViewportInlineDecorations(
           }
         } else if (node.name === "HorizontalRule") {
           const line = doc.lineAt(node.from);
-          if (!selectionOverlapsLines(sel, doc, line.from, line.to)) {
+          if (!isLinesRevealed(line.from, line.to)) {
             addReplace(node.from, node.to, Decoration.replace({ widget: new HrWidget() }));
           }
         } else if (node.name === "Link") {
@@ -1063,7 +1085,7 @@ function buildViewportInlineDecorations(
           if (m) {
             decos.push(Decoration.mark({ class: "cm-lp-link" }).range(node.from, node.to));
             addProtectedSpan(codeSpans, node.from + 1 + m[1].length, node.to);
-            if (!selectionOverlapsRange(sel, node.from, node.to)) {
+            if (!isRangeRevealed(node.from, node.to)) {
               const labelLen = m[1].length;
               addReplace(node.from, node.from + 1, Decoration.replace({}));
               addReplace(node.from + 1 + labelLen, node.to, Decoration.replace({}));
@@ -1074,7 +1096,7 @@ function buildViewportInlineDecorations(
           addProtectedSpan(codeSpans, node.from, node.to);
           return false;
         } else if (node.name === "Image") {
-          if (!selectionOverlapsRange(sel, node.from, node.to)) {
+          if (!isRangeRevealed(node.from, node.to)) {
             const raw = doc.sliceString(node.from, node.to);
             const inlineMatch = !raw.includes("\n")
               ? raw.match(/^!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)$/)
@@ -1125,7 +1147,7 @@ function buildViewportInlineDecorations(
       const fnDefMatch = line.text.match(/^(\[\^([^\s\]]+)\]):/);
       if (fnDefMatch) {
         decos.push(Decoration.line({ class: "cm-lp-footnote-def" }).range(line.from));
-        if (!selectionOverlapsLines(sel, doc, line.from, line.to)) {
+        if (!isLinesRevealed(line.from, line.to)) {
           addReplace(
             line.from,
             line.from + fnDefMatch[1].length,
@@ -1135,7 +1157,7 @@ function buildViewportInlineDecorations(
       }
 
       const imgDefMatch = line.text.match(/^\[([^\]]+)\]:\s*data:image\//i);
-      if (imgDefMatch && !selectionOverlapsLines(sel, doc, line.from, line.to)) {
+      if (imgDefMatch && !isLinesRevealed(line.from, line.to)) {
         addReplace(
           line.from,
           line.to,
@@ -1149,7 +1171,7 @@ function buildViewportInlineDecorations(
 
       for (const em of extMatches) {
         if (em.kind === "math") {
-          if (!selectionOverlapsRange(sel, em.from, em.to)) {
+          if (!isRangeRevealed(em.from, em.to)) {
             addReplace(
               em.from,
               em.to,
@@ -1160,7 +1182,7 @@ function buildViewportInlineDecorations(
         }
 
         if (em.kind === "footnoteRef") {
-          if (!selectionOverlapsRange(sel, em.from, em.to)) {
+          if (!isRangeRevealed(em.from, em.to)) {
             addReplace(
               em.from,
               em.to,
@@ -1171,7 +1193,7 @@ function buildViewportInlineDecorations(
         }
 
         if (em.kind === "emoji") {
-          if (!selectionOverlapsRange(sel, em.from, em.to)) {
+          if (!isRangeRevealed(em.from, em.to)) {
             addReplace(
               em.from,
               em.to,
@@ -1185,7 +1207,7 @@ function buildViewportInlineDecorations(
 
         if (em.kind === "wikiLink") {
           decos.push(Decoration.mark({ class: "cm-lp-link cm-lp-wiki-link" }).range(em.from, em.to));
-          if (!selectionOverlapsRange(sel, em.from, em.to)) {
+          if (!isRangeRevealed(em.from, em.to)) {
             const pipeIdx = em.inner.indexOf("|");
             const prefixEnd = pipeIdx >= 0 ? em.from + 2 + pipeIdx + 1 : em.from + 2;
             if (prefixEnd < em.to - 2) {
@@ -1203,7 +1225,7 @@ function buildViewportInlineDecorations(
               ? "cm-lp-sup"
               : "cm-lp-sub";
         decos.push(Decoration.mark({ class: cls }).range(em.from, em.to));
-        if (!selectionOverlapsRange(sel, em.from, em.to)) {
+        if (!isRangeRevealed(em.from, em.to)) {
           addReplace(em.from, em.from + em.markLen, Decoration.replace({}));
           addReplace(em.to - em.markLen, em.to, Decoration.replace({}));
         }
@@ -1311,10 +1333,11 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
         return buildBlockCache(tr.state, deps);
       }
       const hasRawToggle = tr.effects.some((e) => e.is(toggleTableRawSourceEffect));
-      if (tr.selection || hasRawToggle) {
+      const readOnlyChanged = tr.startState.readOnly !== tr.state.readOnly;
+      if (tr.selection || hasRawToggle || readOnlyChanged) {
         const rawTableRange = tr.state.field(rawSourceTablePosField, false) ?? null;
         const nextMask = computeBlockMask(tr.state, prev.blocks, rawTableRange);
-        if (nextMask === prev.mask) {
+        if (nextMask === prev.mask && !readOnlyChanged) {
           return prev;
         }
         return {
@@ -1354,6 +1377,7 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
           update.selectionSet ||
           update.viewportChanged ||
           update.geometryChanged ||
+          update.startState.readOnly !== update.state.readOnly ||
           syntaxTree(update.startState) !== syntaxTree(update.state) ||
           update.transactions.some((tr) =>
             tr.effects.some((e) => e.is(refreshLivePreviewEffect))

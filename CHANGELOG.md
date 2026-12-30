@@ -8,6 +8,7 @@ All notable changes to **LiteMark** are documented in this file.
 - **6 Curated Light/Dark Color Schemes & Document Width Presets**: GitHub Default, Warm Paper (Sepia), Solarized, Nord, Dracula, and Forest (applied consistently across editor, WYSIWYG, preview, and exported HTML), plus `compact` (740px) / `standard` (920px) / `wide` (100%) reading widths.
 - **Navigation History & Backlinks**: Cross-note and heading jump stack (`Alt+Left` / `Alt+Right` and mouse Back/Forward side buttons), plus a collapsible **Backlinks** section at the bottom of the right outline sidebar powered by Rust `find_workspace_backlinks`.
 - **Mermaid Diagram Lightbox & Go to Line**: Click Mermaid charts in Preview or use the hover zoom button in WYSIWYG to inspect diagrams with wheel zoom (40%–400%) and one-click `.svg` download; added `Ctrl+G` (and clickable status bar cursor indicator) to jump directly to a line.
+- **Desktop UX Polish**: Added opt-in Auto-Save (off by default, 1.5s debounce for disk-backed files) + Save All (`Ctrl+Alt+S`), real-time font zoom (`Ctrl+=`/`-`/`0` & `Ctrl+Wheel`), status-bar selection character/line counts, native Editor/Preview context menus (with inline formatting shortcuts), per-tab Read-Only Lock (`Ctrl+Alt+R`), and Outline heading filter with right-click Markdown anchor link copy.
 - **Portable ZIP Release Pipeline & Docs**: Added `scripts/build-release.ps1` producing both NSIS installer and zero-install `LiteMark_1.0.0_x64-portable.zip`; refreshed `README.md` and added `CHANGELOG.md`.
 
 ### Changed

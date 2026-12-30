@@ -1044,6 +1044,27 @@ html[data-theme="dark"] .icon-btn.active {
   color: var(--text-secondary);
 }
 
+.toc-filter-wrap {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.toc-filter-wrap input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-size: 12px;
+  outline: none;
+}
+
+.toc-filter-wrap input:focus {
+  border-color: var(--accent);
+}
+
 .toc-list {
   flex: 1;
   overflow-y: auto;
@@ -1236,6 +1257,354 @@ html[data-theme="dark"] .icon-btn.active {
   color: var(--text-primary);
 }
 
+.status-btn.is-locked {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.zoom-toast {
+  position: fixed;
+  right: 22px;
+  bottom: 36px;
+  z-index: 150;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
+  pointer-events: none;
+}
+
+#editor-pane.is-readonly .cm-lp-table-toolbar,
+#editor-pane.is-readonly .cm-lp-image-edit {
+  display: none !important;
+}
+
+/* Sublime-style aligned 2x2 grid bottom Find & Replace panel */
+.cm-editor.lm-search-no-highlight .cm-searchMatch {
+  background-color: transparent !important;
+  outline: none !important;
+}
+
+.cm-panels.cm-panels-bottom {
+  border-top: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  z-index: 25;
+}
+
+/* Neutralize CodeMirror's default .cm-panel.cm-search button/input margins & gradients */
+.cm-panel.cm-search.lm-sublime-search button,
+.cm-panel.cm-search.lm-sublime-search input {
+  margin: 0;
+  background-image: none;
+  box-sizing: border-box;
+}
+
+.lm-sublime-search {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px 144px 58px minmax(180px, 1fr) 96px 96px 24px;
+  align-items: center;
+  column-gap: 6px;
+  row-gap: 6px;
+  padding: 7px 10px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.lm-search-expander {
+  width: 20px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lm-search-expander:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.lm-search-expander:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.lm-search-expander-spacer {
+  display: inline-block;
+  width: 20px;
+  height: 26px;
+}
+
+.lm-search-toggles {
+  display: grid;
+  grid-template-columns: repeat(5, 26px);
+  align-items: center;
+  justify-items: center;
+  gap: 3px;
+}
+
+.lm-search-toggle-spacer {
+  display: inline-block;
+  width: 26px;
+  height: 26px;
+}
+
+.lm-search-toggle {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: "Segoe UI", "Microsoft YaHei UI", -apple-system, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lm-search-toggle:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.lm-search-toggle.active {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+
+.lm-search-toggle:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.lm-search-label {
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-secondary);
+  user-select: none;
+  white-space: nowrap;
+  padding-right: 2px;
+}
+
+.lm-search-input-wrap {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 28px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0 3px 0 8px;
+  transition: border-color 0.12s ease;
+  box-sizing: border-box;
+}
+
+.lm-search-input-wrap:focus-within {
+  border-color: var(--accent);
+}
+
+.lm-search-input-wrap.is-invalid,
+.lm-search-input-wrap.is-empty-match {
+  border-color: #cf222e;
+}
+
+.lm-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: Consolas, "Cascadia Mono", "Segoe UI", sans-serif;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.lm-search-count {
+  flex-shrink: 0;
+  margin: 0 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.lm-search-input-wrap.is-invalid .lm-search-count,
+.lm-search-input-wrap.is-empty-match .lm-search-count {
+  color: #cf222e;
+}
+
+.lm-search-hist-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.lm-search-hist-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.lm-search-btn-pair {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--bg-surface);
+  box-sizing: border-box;
+}
+
+.lm-search-col-cell {
+  display: flex;
+  width: 100%;
+  height: 28px;
+}
+
+.lm-search-btn {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lm-search-btn-pair .lm-search-btn {
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.lm-search-btn-prev {
+  width: 24px;
+  flex-shrink: 0;
+  padding: 0;
+  border-right: 1px solid var(--border-light) !important;
+}
+
+.lm-search-btn-next {
+  flex: 1;
+  min-width: 0;
+}
+
+.lm-search-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+
+.lm-search-btn-pair:hover {
+  border-color: var(--accent);
+}
+
+.lm-search-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lm-search-close {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lm-search-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.lm-search-close-spacer {
+  width: 24px;
+  height: 24px;
+}
+
+.lm-search-history-menu {
+  position: absolute;
+  z-index: 40;
+  max-height: 180px;
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.22);
+  padding: 4px;
+}
+
+.lm-search-history-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lm-search-history-item:hover {
+  background: var(--bg-hover);
+}
+
+.lm-search-history-empty {
+  padding: 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 /* Modals, Settings & Command Palette */
 .modal-overlay {
   position: fixed;
@@ -1303,6 +1672,33 @@ html[data-theme="dark"] .icon-btn.active {
   padding: 10px 18px;
   border-top: 1px solid var(--border);
   background: var(--bg-surface);
+}
+
+.shortcuts-search-wrap {
+  margin-bottom: 8px;
+}
+
+.shortcuts-filter-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  outline: none;
+}
+
+.shortcuts-filter-input:focus {
+  border-color: var(--accent);
+}
+
+.shortcut-empty {
+  padding: 16px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .shortcuts-toolbar {

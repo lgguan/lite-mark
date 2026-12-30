@@ -194,6 +194,7 @@ export interface UserSettings {
   lineWrapping: boolean;
   syncScroll: boolean;
   hotExit: boolean;
+  autoSave: boolean;
   restoreLastSession: boolean;
   showFloatingToolbar: boolean;
   showTocOutline: boolean;
@@ -214,8 +215,11 @@ export const SHORTCUT_ACTIONS: ShortcutActionMeta[] = [
   { id: "file:open", labelKey: "cmd.file:open", scope: "global", defaultKey: "Ctrl+O" },
   { id: "file:save", labelKey: "cmd.file:save", scope: "global", defaultKey: "Ctrl+S" },
   { id: "file:save-as", labelKey: "cmd.file:save-as", scope: "global", defaultKey: "Ctrl+Shift+S" },
+  { id: "file:save-all", labelKey: "cmd.file:save-all", scope: "global", defaultKey: "Ctrl+Alt+S" },
   { id: "file:close", labelKey: "cmd.file:close", scope: "global", defaultKey: "Ctrl+W" },
   { id: "file:reopen", labelKey: "cmd.file:reopen", scope: "global", defaultKey: "Ctrl+Shift+T" },
+  { id: "edit:find", labelKey: "cmd.edit:find", scope: "global", defaultKey: "Ctrl+F" },
+  { id: "edit:replace", labelKey: "cmd.edit:replace", scope: "global", defaultKey: "Ctrl+H" },
   { id: "edit:find-in-workspace", labelKey: "cmd.edit:find-in-workspace", scope: "global", defaultKey: "Ctrl+Shift+F" },
   { id: "edit:goto-line", labelKey: "cmd.edit:goto-line", scope: "global", defaultKey: "Ctrl+G" },
   { id: "edit:paste-plain", labelKey: "cmd.edit:paste-plain", scope: "global", defaultKey: "Ctrl+Shift+V" },
@@ -228,6 +232,10 @@ export const SHORTCUT_ACTIONS: ShortcutActionMeta[] = [
   { id: "view:sidebar", labelKey: "cmd.view:sidebar", scope: "global", defaultKey: "Ctrl+Shift+B" },
   { id: "view:toc", labelKey: "cmd.view:toc", scope: "global", defaultKey: "Ctrl+Shift+O" },
   { id: "view:focus", labelKey: "cmd.view:focus", scope: "global", defaultKey: "F11" },
+  { id: "view:toggle-readonly", labelKey: "cmd.view:toggle-readonly", scope: "global", defaultKey: "Ctrl+Alt+R" },
+  { id: "view:zoom-in", labelKey: "cmd.view:zoom-in", scope: "global", defaultKey: "Ctrl+=" },
+  { id: "view:zoom-out", labelKey: "cmd.view:zoom-out", scope: "global", defaultKey: "Ctrl+-" },
+  { id: "view:zoom-reset", labelKey: "cmd.view:zoom-reset", scope: "global", defaultKey: "Ctrl+0" },
   { id: "fmt:bold", labelKey: "cmd.fmt:bold", scope: "editor", defaultKey: "Ctrl+B" },
   { id: "fmt:italic", labelKey: "cmd.fmt:italic", scope: "editor", defaultKey: "Ctrl+I" },
   { id: "fmt:highlight", labelKey: "cmd.fmt:highlight", scope: "editor", defaultKey: "Ctrl+Shift+H" },
@@ -315,6 +323,7 @@ export function defaultSettings(): UserSettings {
     lineWrapping: true,
     syncScroll: true,
     hotExit: true,
+    autoSave: false,
     restoreLastSession: true,
     showFloatingToolbar: true,
     showTocOutline: true,
@@ -362,8 +371,9 @@ export function loadUserSettings(): UserSettings {
           parsed.defaultOpenViewMode,
           base.defaultOpenViewMode
         ),
-        editorFontSize: clampNumber(parsed.editorFontSize, 11, 26, base.editorFontSize),
-        previewFontSize: clampNumber(parsed.previewFontSize, 11, 26, base.previewFontSize),
+        editorFontSize: clampNumber(parsed.editorFontSize, 11, 28, base.editorFontSize),
+        previewFontSize: clampNumber(parsed.previewFontSize, 11, 28, base.previewFontSize),
+        autoSave: typeof parsed.autoSave === "boolean" ? parsed.autoSave : base.autoSave,
         splitPercent: clampNumber(parsed.splitPercent, 20, 80, base.splitPercent),
         imageAssetsDir: sanitizeAssetsDir(parsed.imageAssetsDir ?? base.imageAssetsDir),
         shortcuts: { ...base.shortcuts, ...(parsed.shortcuts ?? {}) },

@@ -42,23 +42,39 @@ describe("settingsStore shortcuts", () => {
     expect(defaults["edit:goto-line"]).toBe("Ctrl+G");
     expect(defaults["nav:back"]).toBe("Alt+ArrowLeft");
     expect(defaults["nav:forward"]).toBe("Alt+ArrowRight");
+    expect(defaults["file:save-all"]).toBe("Ctrl+Alt+S");
+    expect(defaults["view:toggle-readonly"]).toBe("Ctrl+Alt+R");
+    expect(defaults["view:zoom-in"]).toBe("Ctrl+=");
+    expect(defaults["view:zoom-out"]).toBe("Ctrl+-");
+    expect(defaults["view:zoom-reset"]).toBe("Ctrl+0");
     expect(SHORTCUT_ACTIONS.some((a) => a.id === "view:sidebar" && a.scope === "global")).toBe(true);
     const baseSettings = defaultSettings();
     expect(baseSettings.defaultNewViewMode).toBe("wysiwyg");
     expect(baseSettings.defaultOpenViewMode).toBe("wysiwyg");
     expect(baseSettings.colorScheme).toBe("github");
     expect(baseSettings.docWidth).toBe("standard");
+    expect(baseSettings.autoSave).toBe(false);
   });
 
-  it("persists all 6 curated color schemes, doc width presets, and emits export theme CSS", () => {
+  it("persists all 6 curated color schemes, doc width presets, autoSave, and font zoom bounds", () => {
     expect(COLOR_SCHEMES).toEqual(["github", "sepia", "solarized", "nord", "dracula", "forest"]);
     expect(DOC_WIDTH_MAP).toEqual({ compact: "740px", standard: "920px", wide: "100%" });
 
-    const next = { ...defaultSettings(), colorScheme: "sepia" as const, docWidth: "wide" as const };
+    const next = {
+      ...defaultSettings(),
+      colorScheme: "sepia" as const,
+      docWidth: "wide" as const,
+      autoSave: true,
+      editorFontSize: 28,
+      previewFontSize: 32,
+    };
     saveUserSettings(next);
     const reloaded = loadUserSettings();
     expect(reloaded.colorScheme).toBe("sepia");
     expect(reloaded.docWidth).toBe("wide");
+    expect(reloaded.autoSave).toBe(true);
+    expect(reloaded.editorFontSize).toBe(28);
+    expect(reloaded.previewFontSize).toBe(28);
 
     const sepiaCss = collectThemeVariantCss("light", "sepia");
     expect(sepiaCss).toContain("#faf4e8");

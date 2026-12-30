@@ -39,6 +39,7 @@ import {
   createLivePreviewExtension,
   refreshLivePreviewEffect,
 } from "./livePreview";
+import { createSublimeSearchPanel } from "./searchPanel";
 import {
   handleSmartEnter,
   insertCodeBlockCommand,
@@ -123,7 +124,7 @@ export interface WikiCompletionCandidate {
 
 export interface EditorManagerCallbacks {
   onDocChanged: (state: EditorState, text: string) => void;
-  onCursorChanged: (line: number, col: number) => void;
+  onCursorChanged: (line: number, col: number, selChars?: number, selLines?: number) => void;
   onPasteImage: (fileName: string, dataUrl: string) => void;
   onFloatingToolbarRequest: (info: FloatingSelectionInfo | null) => void;
   onOpenLink?: (href: string) => void;
@@ -181,6 +182,7 @@ export interface EditorAppearance {
   shortcuts: Record<string, string>;
   livePreview?: boolean;
   docPath?: string | null;
+  readOnly?: boolean;
 }
 
 export class EditorManager {
@@ -191,6 +193,7 @@ export class EditorManager {
   private fontCompartment = new Compartment();
   private wrapCompartment = new Compartment();
   private livePreviewCompartment = new Compartment();
+  private readOnlyCompartment = new Compartment();
   private currentTheme: "light" | "dark";
   private currentDocPath: string | null = null;
   private callbacks: EditorManagerCallbacks;
@@ -277,7 +280,7 @@ export class EditorManager {
       highlightActiveLine(),
       highlightSelectionMatches(),
       createDiffHighlightExtension(),
-      search({ top: true }),
+      search({ top: false, createPanel: createSublimeSearchPanel }),
       this.wrapCompartment.of(appearance.lineWrapping ? EditorView.lineWrapping : []),
       this.fontCompartment.of(
         this.buildFontTheme(appearance.fontSize, Boolean(appearance.livePreview))
@@ -286,6 +289,7 @@ export class EditorManager {
       this.livePreviewCompartment.of(
         appearance.livePreview ? this.buildLivePreviewExt() : []
       ),
+      this.readOnlyCompartment.of(EditorState.readOnly.of(Boolean(appearance.readOnly))),
       this.themeCompartment.of(
         appearance.theme === "dark" ? darkEditorTheme : lightEditorTheme
       ),
@@ -296,7 +300,7 @@ export class EditorManager {
       ),
       this.keymapCompartment.of(keymap.of(this.buildMarkdownKeymap(appearance.shortcuts))),
       EditorView.inputHandler.of((view, from, to, text) => {
-        if (view.composing || from >= to) return false;
+        if (view.state.readOnly || view.composing || from >= to) return false;
         const wrapped = tryWrapSelectionText(view.state.doc.sliceString(from, to), text);
         if (!wrapped) return false;
         view.dispatch({
@@ -354,7 +358,7 @@ export class EditorManager {
         ])
       ),
       keymap.of([
-        ...searchKeymap,
+        ...searchKeymap.filter((b) => b.key !== "Mod-f" && b.key !== "Mod-g"),
         ...historyKeymap,
         indentWithTab,
         ...defaultKeymap,
@@ -365,10 +369,16 @@ export class EditorManager {
           this.callbacks.onDocChanged(update.state, update.state.doc.toString());
         }
         if (update.selectionSet || update.docChanged) {
-          const head = update.state.selection.main.head;
-          const line = update.state.doc.lineAt(head);
-          this.callbacks.onCursorChanged(line.number, head - line.from + 1);
-          if (update.state.selection.main.empty) {
+          const sel = update.state.selection.main;
+          const line = update.state.doc.lineAt(sel.head);
+          const selChars = sel.empty ? 0 : sel.to - sel.from;
+          const selLines = sel.empty
+            ? 0
+            : update.state.doc.lineAt(sel.to).number -
+              update.state.doc.lineAt(sel.from).number +
+              1;
+          this.callbacks.onCursorChanged(line.number, sel.head - line.from + 1, selChars, selLines);
+          if (sel.empty || update.state.readOnly) {
             this.callbacks.onFloatingToolbarRequest(null);
           }
           this.updateSlashMenu(update.view);
@@ -412,6 +422,10 @@ export class EditorManager {
           return false;
         },
         paste: (event, view) => {
+          if (view.state.readOnly) {
+            event.preventDefault();
+            return true;
+          }
           const items = event.clipboardData?.items;
           if (items) {
             for (const item of Array.from(items)) {
@@ -451,6 +465,10 @@ export class EditorManager {
   }
 
   private emitFloatingToolbarIfNeeded(view: EditorView): void {
+    if (view.state.readOnly) {
+      this.callbacks.onFloatingToolbarRequest(null);
+      return;
+    }
     const sel = view.state.selection.main;
     const line = view.state.doc.lineAt(sel.head);
     const inTable =
@@ -535,6 +553,7 @@ export class EditorManager {
       this.keymapCompartment.reconfigure(
         keymap.of(this.buildMarkdownKeymap(appearance.shortcuts))
       ),
+      this.readOnlyCompartment.reconfigure(EditorState.readOnly.of(Boolean(appearance.readOnly))),
       ...(liveChanged
         ? [this.livePreviewCompartment.reconfigure(nextLive ? this.buildLivePreviewExt() : [])]
         : []),
@@ -564,6 +583,7 @@ export class EditorManager {
   }
 
   public insertPlainText(text: string): void {
+    if (this.view.state.readOnly) return;
     this.view.dispatch(this.view.state.replaceSelection(text), {
       userEvent: "input.paste",
     });
@@ -576,6 +596,7 @@ export class EditorManager {
   }
 
   public toggleTaskAtLine(lineZeroBased: number, checked: boolean): void {
+    if (this.view.state.readOnly) return;
     const doc = this.view.state.doc;
     const lineNum = lineZeroBased + 1;
     if (lineNum < 1 || lineNum > doc.lines) return;
@@ -613,6 +634,10 @@ export class EditorManager {
   }
 
   private updateSlashMenu(view: EditorView): void {
+    if (view.state.readOnly) {
+      this.closeSlashMenu();
+      return;
+    }
     const sel = view.state.selection.main;
     if (!sel.empty || view.composing) {
       this.closeSlashMenu();

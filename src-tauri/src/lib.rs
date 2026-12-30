@@ -162,6 +162,17 @@ pub fn run() {
             }
 
             if let Some(win) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                {
+                    let _ = win.with_webview(|wv| unsafe {
+                        if let Ok(core) = wv.controller().CoreWebView2() {
+                            if let Ok(settings) = core.Settings() {
+                                let _ = settings.SetIsZoomControlEnabled(false);
+                            }
+                        }
+                    });
+                }
+
                 if let Some(saved) = load_window_state(&window_state_path()) {
                     let monitor_bounds = win
                         .current_monitor()

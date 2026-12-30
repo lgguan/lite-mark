@@ -22,7 +22,9 @@ export interface SettingsModalDeps {
 export class SettingsModalController {
   private elOverlay = document.getElementById("settings-overlay")!;
   private elShortcutsList = document.getElementById("shortcuts-list")!;
+  private elShortcutsFilter = document.getElementById("shortcuts-filter") as HTMLInputElement;
   private recordingShortcutId: string | null = null;
+  private shortcutFilterQuery = "";
 
   constructor(private deps: SettingsModalDeps) {
     this.bindEvents();
@@ -69,6 +71,8 @@ export class SettingsModalController {
   public open(): void {
     const settings = this.deps.getSettings();
     this.recordingShortcutId = null;
+    this.shortcutFilterQuery = "";
+    if (this.elShortcutsFilter) this.elShortcutsFilter.value = "";
     (document.getElementById("set-language") as HTMLSelectElement).value = settings.language;
     (document.getElementById("set-theme") as HTMLSelectElement).value = settings.themePreference;
     (document.getElementById("set-color-scheme") as HTMLSelectElement).value = settings.colorScheme;
@@ -94,6 +98,7 @@ export class SettingsModalController {
     (document.getElementById("set-restore-session") as HTMLInputElement).checked =
       settings.restoreLastSession;
     (document.getElementById("set-hot-exit") as HTMLInputElement).checked = settings.hotExit;
+    (document.getElementById("set-auto-save") as HTMLInputElement).checked = settings.autoSave;
     (document.getElementById("set-floating-bar") as HTMLInputElement).checked =
       settings.showFloatingToolbar;
 
@@ -103,17 +108,30 @@ export class SettingsModalController {
 
   private renderShortcuts(): void {
     const settings = this.deps.getSettings();
+    const q = this.shortcutFilterQuery.trim().toLowerCase();
     this.elShortcutsList.innerHTML = "";
+    let matched = 0;
+
     for (const meta of SHORTCUT_ACTIONS) {
+      const labelText = t(meta.labelKey);
+      const currentKey = settings.shortcuts[meta.id] || meta.defaultKey;
+      if (
+        q &&
+        !labelText.toLowerCase().includes(q) &&
+        !currentKey.toLowerCase().includes(q) &&
+        !meta.id.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+
       const row = document.createElement("div");
       row.className = "shortcut-row";
 
       const label = document.createElement("span");
-      label.textContent = t(meta.labelKey);
+      label.textContent = labelText;
       row.appendChild(label);
 
       const btn = document.createElement("button");
-      const currentKey = settings.shortcuts[meta.id] || meta.defaultKey;
       const isRec = this.recordingShortcutId === meta.id;
       btn.className = `shortcut-key-btn${isRec ? " recording" : ""}`;
       btn.textContent = isRec ? t("settings.pressKey") : currentKey;
@@ -124,6 +142,14 @@ export class SettingsModalController {
       row.appendChild(btn);
 
       this.elShortcutsList.appendChild(row);
+      matched += 1;
+    }
+
+    if (matched === 0) {
+      const empty = document.createElement("div");
+      empty.className = "shortcut-empty";
+      empty.textContent = t("palette.noMatches");
+      this.elShortcutsList.appendChild(empty);
     }
   }
 
@@ -144,6 +170,12 @@ export class SettingsModalController {
       stabGeneral.classList.remove("active");
       panelShortcuts.classList.remove("hidden");
       panelGeneral.classList.add("hidden");
+      this.elShortcutsFilter?.focus();
+    });
+
+    this.elShortcutsFilter?.addEventListener("input", () => {
+      this.shortcutFilterQuery = this.elShortcutsFilter.value;
+      this.renderShortcuts();
     });
 
     const syncGeneralFromInputs = () => {
@@ -175,14 +207,14 @@ export class SettingsModalController {
       settings.editorFontSize = Math.max(
         11,
         Math.min(
-          26,
+          28,
           Number((document.getElementById("set-editor-font") as HTMLInputElement).value || 14)
         )
       );
       settings.previewFontSize = Math.max(
         11,
         Math.min(
-          26,
+          28,
           Number((document.getElementById("set-preview-font") as HTMLInputElement).value || 15)
         )
       );
@@ -194,6 +226,7 @@ export class SettingsModalController {
         document.getElementById("set-restore-session") as HTMLInputElement
       ).checked;
       settings.hotExit = (document.getElementById("set-hot-exit") as HTMLInputElement).checked;
+      settings.autoSave = (document.getElementById("set-auto-save") as HTMLInputElement).checked;
       settings.showFloatingToolbar = (
         document.getElementById("set-floating-bar") as HTMLInputElement
       ).checked;

@@ -146,6 +146,7 @@ function renderCellDisplayHtml(cellMd: string): string {
 }
 
 function commitTableCellSession(ctrl: TableDomController): void {
+  if (ctrl.view.state.readOnly) return;
   const session = ctrl.activeCell;
   if (!session) return;
   if (session.timer !== null) {
@@ -197,6 +198,7 @@ function activateTableCell(
   col: number,
   selectAll = false
 ): void {
+  if (ctrl.view.state.readOnly) return;
   const latestParsed =
     parseTableAtLine(ctrl.view.state.doc.toString().split("\n"), ctrl.startLineZero, 0) ??
     ctrl.parsed;
