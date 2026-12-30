@@ -331,14 +331,14 @@ export class TocOutlineController {
         if (btn) btn.disabled = true;
         const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
         const targetWidth = Math.max(
-          640,
-          Math.min(2400, Math.round(this.lightboxBaseWidth * this.lightboxScale) + 64)
+          480,
+          Math.min(2400, Math.round(this.lightboxBaseWidth * this.lightboxScale) + 48)
         );
         const stylesCss = `
-          html, body { margin: 0; padding: 0; }
-          .export-body { max-width: none !important; margin: 0 !important; padding: 24px !important; }
-          .lm-mermaid-export { display: flex; justify-content: center; }
-          .lm-mermaid-export svg { width: 100%; height: auto; max-width: none; display: block; }
+          html, body { margin: 0 !important; padding: 0 !important; min-height: 0 !important; height: auto !important; }
+          main.markdown-body { max-width: none !important; width: 100% !important; margin: 0 !important; padding: 24px !important; box-sizing: border-box !important; }
+          .lm-mermaid-export { width: 100%; display: block; margin: 0; padding: 0; }
+          .lm-mermaid-export svg { width: 100% !important; max-width: none !important; height: auto !important; display: block !important; }
         `;
         await invoke("export_png", {
           outputPath,

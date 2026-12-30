@@ -1027,6 +1027,7 @@ async fn open_hidden_export_window(
     app: &AppHandle,
     html_file: &Path,
     width_px: f64,
+    height_px: f64,
 ) -> Result<tauri::WebviewWindow, String> {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1041,7 +1042,7 @@ async fn open_hidden_export_window(
 
     let win = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title("LiteMark Export")
-        .inner_size(width_px, 900.0)
+        .inner_size(width_px, height_px)
         .visible(false)
         .skip_taskbar(true)
         .decorations(false)
@@ -1097,7 +1098,7 @@ pub async fn export_pdf(
         tmp_html: tmp_html.clone(),
         win: None,
     };
-    let win = open_hidden_export_window(&app, &tmp_html, 920.0).await?;
+    let win = open_hidden_export_window(&app, &tmp_html, 920.0, 900.0).await?;
     cleanup.win = Some(win.clone());
 
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
@@ -1272,7 +1273,9 @@ pub async fn export_png(
         tmp_html: tmp_html.clone(),
         win: None,
     };
-    let win = open_hidden_export_window(&app, &tmp_html, width as f64).await?;
+    // Use a minimal initial viewport height (120px) so short content / diagrams don't inherit
+    // 900px of blank bottom whitespace from the window viewport; tall pages expand via cssContentSize.
+    let win = open_hidden_export_window(&app, &tmp_html, width as f64, 120.0).await?;
     cleanup.win = Some(win.clone());
 
     // Step 1: Query layout metrics via CDP
@@ -1328,7 +1331,7 @@ pub async fn export_png(
         .or_else(|| parsed_metrics["contentSize"]["height"].as_f64())
         .unwrap_or(1200.0)
         .ceil()
-        .max(200.0);
+        .max(64.0);
     let safe_scale = if scale.is_finite() {
         scale.clamp(1.0, 3.0)
     } else {
