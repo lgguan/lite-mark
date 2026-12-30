@@ -3,6 +3,16 @@ import { t } from "../i18n";
 import { TocHeadingItem } from "../preview/previewRenderer";
 import { ContextMenuController } from "./contextMenu";
 
+export function sanitizeMermaidSvg(svgMarkup: string): string {
+  return DOMPurify.sanitize(svgMarkup, {
+    USE_PROFILES: { svg: true, svgFilters: true, html: true },
+    ADD_TAGS: ["foreignObject"],
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
+    FORBID_TAGS: ["script", "iframe", "object", "embed", "form"],
+    FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover"],
+  });
+}
+
 export interface TocOutlineDeps {
   contextMenu: ContextMenuController;
   isWysiwygActive: () => boolean;
@@ -215,9 +225,7 @@ export class TocOutlineController {
   }
 
   public openMermaidLightbox(svgMarkup: string): void {
-    const safeSvg = DOMPurify.sanitize(svgMarkup, {
-      USE_PROFILES: { svg: true, svgFilters: true },
-    });
+    const safeSvg = sanitizeMermaidSvg(svgMarkup);
     this.lightboxSvgMarkup = safeSvg;
     this.lightboxScale = 1;
     this.elLightboxImg.classList.add("hidden");

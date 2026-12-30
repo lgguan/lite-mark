@@ -192,6 +192,7 @@ pub fn encode_markdown_text_checked(
     }
 }
 
+#[cfg(test)]
 pub fn encode_markdown_text(content: &str, encoding: &str, line_ending: &str) -> Vec<u8> {
     encode_markdown_text_checked(content, encoding, line_ending)
         .unwrap_or_else(|_| content.as_bytes().to_vec())
@@ -476,22 +477,7 @@ pub fn save_image_from_path(
 }
 
 fn is_reparse_or_symlink(entry: &fs::DirEntry) -> bool {
-    if let Ok(ft) = entry.file_type() {
-        if ft.is_symlink() {
-            return true;
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
-            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                return true;
-            }
-        }
-    }
-    false
+    entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(false)
 }
 
 fn read_filtered_dir_entries(dir: &Path) -> Result<Vec<WorkspaceEntry>, String> {
@@ -1186,8 +1172,8 @@ pub(crate) fn move_path_to_trash_impl(target: &Path) -> Result<(), String> {
         };
         use windows::Win32::UI::Shell::{
             FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
-            FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
-            FOF_NOERRORUI, FOF_SILENT,
+            FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO,
+            FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
         };
 
         struct ComGuard(bool);
@@ -1209,6 +1195,9 @@ pub(crate) fn move_path_to_trash_impl(target: &Path) -> Result<(), String> {
         };
         let normalized = crate::cli::strip_extended_path_prefix(crate::cli::normalize_lexical(&abs));
         let win_str = normalized.to_string_lossy().replace('/', "\\");
+        if win_str.starts_with(r"\\") {
+            return Err("网络共享路径不支持移入系统回收站，请在文件资源管理器中手动删除".into());
+        }
 
         unsafe {
             let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -1221,7 +1210,8 @@ pub(crate) fn move_path_to_trash_impl(target: &Path) -> Result<(), String> {
                 | FOF_SILENT
                 | FOF_NOERRORUI
                 | FOFX_ADDUNDORECORD
-                | FOFX_RECYCLEONDELETE;
+                | FOFX_RECYCLEONDELETE
+                | FOFX_EARLYFAILURE;
             op.SetOperationFlags(flags)
                 .map_err(|e| format!("配置回收站选项失败: {e}"))?;
 
@@ -1231,10 +1221,13 @@ pub(crate) fn move_path_to_trash_impl(target: &Path) -> Result<(), String> {
             op.DeleteItem(&item, None)
                 .map_err(|e| format!("加入回收站队列失败: {e}"))?;
             op.PerformOperations()
-                .map_err(|e| format!("移入回收站失败（该磁盘或网络共享可能不支持回收站）: {e}"))?;
+                .map_err(|e| format!("移入回收站失败（文件可能正被占用或所在磁盘不支持回收站）: {e}"))?;
             if op.GetAnyOperationsAborted().map(|b| b.as_bool()).unwrap_or(false) {
-                return Err("移入回收站被取消（该磁盘可能不支持回收站）".into());
+                return Err("移入回收站被取消（文件可能正被占用或该磁盘不支持回收站）".into());
             }
+        }
+        if target.exists() {
+            return Err("目标文件未能移入回收站（可能正被其他程序占用）".into());
         }
         return Ok(());
     }

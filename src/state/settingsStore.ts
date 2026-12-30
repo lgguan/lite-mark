@@ -435,11 +435,20 @@ export function shortcutFromKeyboardEvent(e: KeyboardEvent): string | null {
 
 export function matchesKeyboardShortcut(e: KeyboardEvent, shortcut: string): boolean {
   if (!shortcut) return false;
-  const tokens = shortcut.split("+").map((s) => s.trim());
+  // Support trailing "+" key such as "Ctrl++" or "Ctrl+Shift++"
+  let keyToken = "";
+  let rawMods = shortcut;
+  if (shortcut.endsWith("++")) {
+    keyToken = "+";
+    rawMods = shortcut.slice(0, -2);
+  }
+  const tokens = rawMods.split("+").map((s) => s.trim()).filter(Boolean);
   const needCtrl = tokens.includes("Ctrl");
   const needAlt = tokens.includes("Alt");
   const needShift = tokens.includes("Shift");
-  const keyToken = tokens.find((t) => !["Ctrl", "Alt", "Shift"].includes(t));
+  if (!keyToken) {
+    keyToken = tokens.find((t) => !["Ctrl", "Alt", "Shift"].includes(t)) ?? "";
+  }
   if (!keyToken) return false;
 
   if ((e.ctrlKey || e.metaKey) !== needCtrl) return false;

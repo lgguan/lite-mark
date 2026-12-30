@@ -23,6 +23,8 @@ if (-not ("Win32.NativeNotify" -as [type])) {
     Add-Type -Namespace Win32 -Name NativeNotify -MemberDefinition @"
 [System.Runtime.InteropServices.DllImport("shell32.dll")]
 public static extern void SHChangeNotify(int wEventId, int uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+public static extern System.IntPtr SendMessageTimeout(System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);
 "@
 }
 
@@ -72,6 +74,20 @@ function Update-UserPath {
         $envKey.SetValue('Path', ($filtered -join ";"), [Microsoft.Win32.RegistryValueKind]::ExpandString)
     } finally {
         $envKey.Dispose()
+    }
+    try {
+        $result = [System.UIntPtr]::Zero
+        [void][Win32.NativeNotify]::SendMessageTimeout(
+            [System.IntPtr]0xffff,
+            0x001A,
+            [System.UIntPtr]::Zero,
+            "Environment",
+            0x0002,
+            2000,
+            [ref]$result
+        )
+    } catch {
+        # Best-effort broadcast so new shells pick up updated User PATH immediately
     }
 }
 

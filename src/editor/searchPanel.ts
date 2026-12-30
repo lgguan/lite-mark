@@ -554,7 +554,10 @@ export function createSublimeSearchPanel(view: EditorView): Panel {
     });
   };
 
+  let queryVersion = 0;
+
   const commitQuery = () => {
+    queryVersion += 1;
     const nextQuery = buildQuery();
     if (!nextQuery.eq(query) || nextQuery.test !== query.test) {
       query = nextQuery;
@@ -649,7 +652,16 @@ export function createSublimeSearchPanel(view: EditorView): Panel {
       const sel = view.state.selection.main;
       const cur = query.getCursor(view.state, sel.from).next();
       if (!cur.done && cur.value.from === sel.from && cur.value.to === sel.to) {
-        const replacement = unescapeReplaceText(query.replace);
+        let replacement = unescapeReplaceText(query.replace);
+        if (flagRegexp && query.search) {
+          try {
+            const re = new RegExp(query.search, flagCase ? "u" : "iu");
+            const matchedText = view.state.doc.sliceString(sel.from, sel.to);
+            replacement = matchedText.replace(re, replacement);
+          } catch {
+            // Fall back to unescaped replacement on invalid regex
+          }
+        }
         view.dispatch({
           changes: { from: sel.from, to: sel.to, insert: replacement },
           selection: EditorSelection.cursor(sel.from + replacement.length),
@@ -895,10 +907,11 @@ export function createSublimeSearchPanel(view: EditorView): Panel {
         }
       }
       if (scopeMapped && flagInSelection && !queryChanged) {
+        const expectedVersion = queryVersion;
         const refreshed = buildQuery();
         query = refreshed;
         queueMicrotask(() => {
-          if (dom.isConnected) {
+          if (dom.isConnected && flagInSelection && queryVersion === expectedVersion) {
             view.dispatch({ effects: setSearchQuery.of(refreshed) });
           }
         });

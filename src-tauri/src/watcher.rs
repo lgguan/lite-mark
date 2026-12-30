@@ -75,8 +75,10 @@ impl FileWatcherManager {
                                 .unwrap_or(false);
                             if !suppressed && !debounced {
                                 guard.last_emitted.insert(norm, now);
+                                let clean_path =
+                                    crate::cli::strip_extended_path_prefix(raw_path.clone());
                                 to_emit.push(ExternalFileChangeEvent {
-                                    path: raw_path.to_string_lossy().into_owned(),
+                                    path: clean_path.to_string_lossy().into_owned(),
                                     removed: is_remove && !raw_path.exists(),
                                 });
                             }
@@ -186,6 +188,8 @@ impl FileWatcherManager {
                     guard
                         .watched_dirs
                         .insert(parent_buf, (parent.to_path_buf(), 1));
+                } else {
+                    guard.watched_files.remove(&normalize_key(path));
                 }
             } else if let Some((_, count)) = guard.watched_dirs.get_mut(&parent_buf) {
                 *count += 1;

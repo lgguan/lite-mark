@@ -133,6 +133,7 @@ function serializeTable(tableEl: Element): string {
     rows.push(
       cells.map((cell) => {
         const md = serializeChildren(cell)
+          .replace(/\\\r?\n/g, " ")
           .replace(/\r?\n+/g, " ")
           .replace(/\s+/g, " ")
           .trim()
@@ -190,17 +191,17 @@ function serializeNode(node: Node, listDepth = 0, inPre = false): string {
     case "h5":
     case "h6": {
       const level = Number(tag[1]);
-      const content = serializeChildren(el).trim().replace(/\n+/g, " ");
+      const content = serializeChildren(el).replace(/\\\r?\n/g, " ").trim().replace(/\n+/g, " ");
       return content ? `\n\n${"#".repeat(level)} ${content}\n\n` : "";
     }
     case "p":
     case "section":
     case "article": {
-      const content = serializeChildren(el).trim();
+      const content = serializeChildren(el).replace(/(?:\\\s*\r?\n)+\s*$/g, "").trim();
       return content ? `\n\n${content}\n\n` : "";
     }
     case "div": {
-      const content = serializeChildren(el).trim();
+      const content = serializeChildren(el).replace(/(?:\\\s*\r?\n)+\s*$/g, "").trim();
       if (!content) return "";
       const hasBlockChild = el.querySelector(
         ":scope > p, :scope > div, :scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > ul, :scope > ol, :scope > pre, :scope > table, :scope > blockquote"

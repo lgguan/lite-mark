@@ -35,10 +35,6 @@ export class ScrollSynchronizer {
     this.enabled = val;
   }
 
-  public isEnabled(): boolean {
-    return this.enabled;
-  }
-
   public suppressBriefly(ms = 450): void {
     this.suppressedUntil = Date.now() + ms;
   }
@@ -103,15 +99,19 @@ export class ScrollSynchronizer {
     const anchors = this.collectAnchors();
     const last = anchors[anchors.length - 1];
 
-    let targetTop = topLine >= last.line ? last.top : 0;
-    for (let i = 0; i < anchors.length - 1; i++) {
-      const a = anchors[i];
-      const b = anchors[i + 1];
-      if (topLine >= a.line && topLine <= b.line) {
-        const span = Math.max(1, b.line - a.line);
-        const ratio = (topLine - a.line) / span;
-        targetTop = a.top + ratio * (b.top - a.top);
-        break;
+    let targetTop = 0;
+    if (topLine >= last.line) {
+      targetTop = last.top;
+    } else {
+      for (let i = 0; i < anchors.length - 1; i++) {
+        const a = anchors[i];
+        const b = anchors[i + 1];
+        if (topLine >= a.line && topLine <= b.line) {
+          const span = Math.max(1, b.line - a.line);
+          const ratio = (topLine - a.line) / span;
+          targetTop = a.top + ratio * (b.top - a.top);
+          break;
+        }
       }
     }
 
@@ -129,15 +129,19 @@ export class ScrollSynchronizer {
     const anchors = this.collectAnchors();
     const last = anchors[anchors.length - 1];
 
-    let targetLine = scrollTop >= last.top ? last.line : 0;
-    for (let i = 0; i < anchors.length - 1; i++) {
-      const a = anchors[i];
-      const b = anchors[i + 1];
-      if (scrollTop >= a.top && scrollTop <= b.top) {
-        const span = Math.max(1, b.top - a.top);
-        const ratio = (scrollTop - a.top) / span;
-        targetLine = a.line + ratio * (b.line - a.line);
-        break;
+    let targetLine = 0;
+    if (scrollTop >= last.top) {
+      targetLine = last.line;
+    } else {
+      for (let i = 0; i < anchors.length - 1; i++) {
+        const a = anchors[i];
+        const b = anchors[i + 1];
+        if (scrollTop >= a.top && scrollTop <= b.top) {
+          const span = Math.max(1, b.top - a.top);
+          const ratio = (scrollTop - a.top) / span;
+          targetLine = a.line + ratio * (b.line - a.line);
+          break;
+        }
       }
     }
 

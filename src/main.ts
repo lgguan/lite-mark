@@ -1305,8 +1305,15 @@ class LiteMarkApp {
       this.elPreviewContent.style.fontSize = `${this.settings.previewFontSize}px`;
       this.elComparePreviewContent.style.fontSize = `${this.settings.previewFontSize}px`;
       this.editor.applyAppearance(this.getEditorAppearance());
+      const rightTab = this.compare?.rightTabId
+        ? this.store.tabs.find((t) => t.id === this.compare.rightTabId)
+        : undefined;
       this.compareEditor.applyAppearance(
-        this.getEditorAppearance({ viewMode: "editor", docPath: null })
+        this.getEditorAppearance({
+          viewMode: "editor",
+          docPath: rightTab?.filePath ?? null,
+          readOnly: true,
+        })
       );
 
       if (this.zoomSaveTimer !== null) window.clearTimeout(this.zoomSaveTimer);
@@ -1695,6 +1702,14 @@ class LiteMarkApp {
         this.session.isRestoring = false;
         await this.applyCliLaunchAction(launch);
         this.session.pruneStaleDrafts();
+        if (!this.store.activeTabId) {
+          if (this.store.tabs.length === 0) {
+            const fresh = this.createTab({});
+            this.activateTab(fresh.id);
+          } else {
+            this.activateTab(preferredTabId ?? this.store.tabs[0].id);
+          }
+        }
         return;
       }
     } finally {
@@ -2939,6 +2954,7 @@ class LiteMarkApp {
           );
         }
         this.renderTabBar();
+        this.updateWindowTitle();
         if (targetTab.id === this.store.activeTabId) {
           this.updateStatusBar(targetTab);
           this.updateExternalBanner(targetTab);
@@ -3105,12 +3121,6 @@ class LiteMarkApp {
           return;
         }
 
-        if (e.key === "F1") {
-          e.preventDefault();
-          this.palette.open();
-          return;
-        }
-
         if (e.key === "Escape" && !this.tocOutline.elLightbox.classList.contains("hidden")) {
           e.preventDefault();
           this.tocOutline.closeLightbox();
@@ -3119,6 +3129,27 @@ class LiteMarkApp {
 
         const hasOpenModal = Boolean(document.querySelector(".modal-overlay:not(.hidden)"));
         if (hasOpenModal) {
+          if (e.key === "Escape") {
+            const confirmModal = document.getElementById("confirm-modal");
+            if (confirmModal && !confirmModal.classList.contains("hidden")) {
+              return;
+            }
+            const closableIds = ["settings-overlay", "export-modal", "recent-modal"];
+            for (const id of closableIds) {
+              const el = document.getElementById(id);
+              if (el && !el.classList.contains("hidden")) {
+                e.preventDefault();
+                el.classList.add("hidden");
+                return;
+              }
+            }
+          }
+          return;
+        }
+
+        if (e.key === "F1") {
+          e.preventDefault();
+          this.palette.open();
           return;
         }
 
@@ -3287,6 +3318,8 @@ class LiteMarkApp {
           target.isDirty = true;
           this.renderTabBar();
           this.updateWindowTitle();
+        } else if (target.externalRemoved) {
+          target.externalRemoved = false;
         }
         if (target.id === this.store.activeTabId) {
           this.updateExternalBanner(target);
@@ -3307,8 +3340,8 @@ class LiteMarkApp {
       void this.updateMaximizeButtonIcon();
     });
     await win.onCloseRequested(async (event) => {
-      if (this.isClosing) return;
       event.preventDefault();
+      if (this.isClosing) return;
       this.isClosing = true;
       try {
         flushActiveTableCell(this.editor.view);

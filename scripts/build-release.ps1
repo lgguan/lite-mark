@@ -63,7 +63,7 @@ LiteMark v$version (Portable Edition)
 ====================================
 1. Double-click litemark.exe to launch without installation or admin privileges.
 2. Because portable.marker is present, drafts and window state stay inside the local .\data\ folder.
-3. Optional CLI usage: add this folder to User PATH, then run `lm README.md` or `lm .`.
+3. Optional CLI usage: add this folder to User PATH, then run ``lm README.md`` or ``lm .``.
 "@
     Set-Content -Path (Join-Path $stageDir "README-PORTABLE.txt") -Value $portableNote -Encoding UTF8
 

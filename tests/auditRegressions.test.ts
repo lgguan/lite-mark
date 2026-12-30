@@ -38,8 +38,10 @@ import { createLivePreviewExtension } from "../src/editor/livePreview";
 import { ScrollSynchronizer } from "../src/preview/scrollSync";
 import { SessionController } from "../src/state/sessionController";
 import { TabStore } from "../src/state/tabStore";
-import { defaultSettings } from "../src/state/settingsStore";
+import { defaultSettings, matchesKeyboardShortcut } from "../src/state/settingsStore";
 import { showSaveConfirmModal } from "../src/ui/confirmModal";
+import { sanitizeMermaidSvg } from "../src/ui/tocOutlineController";
+import { buildNewNotePath } from "../src/editor/noteLinks";
 
 function makeView(doc: string, readOnly = false, extraExts: any[] = []): EditorView {
   const host = document.createElement("div");
@@ -366,5 +368,54 @@ describe("Audit regressions: security, read-only, editor, scroll sync, and hot e
     });
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await expect(promise).resolves.toBe("cancel");
+  });
+
+  it("preserves Mermaid v11 <foreignObject> labels while stripping dangerous SVG scripts", () => {
+    const mermaidSvg = `<svg viewBox="0 0 120 40"><g><foreignObject width="100" height="30"><div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel">审批通过</span></div></foreignObject><script>alert(1)</script></g></svg>`;
+    const safe = sanitizeMermaidSvg(mermaidSvg);
+    expect(safe).toContain("审批通过");
+    expect(safe.toLowerCase()).toContain("foreignobject");
+    expect(safe).not.toContain("<script");
+  });
+
+  it("blocks raw HTML SMB/UNC src, position:fixed overlays, and app-shell ID clobbering", () => {
+    const html = renderMarkdownToSafeHtml(
+      `# Safe Heading\n\n<img src="//attacker.com/share/x.png"><a href="file://attacker.com/a">x</a><div id="confirm-modal" style="position:fixed;inset:0">spoof</div>`
+    );
+    expect(html).not.toContain("//attacker.com");
+    expect(html).not.toContain("file://attacker.com");
+    expect(html).not.toContain("position:fixed");
+    expect(html).not.toContain('id="confirm-modal"');
+    expect(html).toContain('id="safe-heading"');
+  });
+
+  it("rejects path traversal in buildNewNotePath and decodes percent-encoded names", () => {
+    expect(
+      buildNewNotePath("../../../../Users/Public/pwn", "C:\\notes\\sub\\a.md", "C:\\notes")
+    ).toBeNull();
+    expect(buildNewNotePath("C:\\Windows\\win.ini", "C:\\notes\\a.md", "C:\\notes")).toBeNull();
+    expect(buildNewNotePath("my%20note", "C:\\notes\\a.md", "C:\\notes")).toBe(
+      "C:/notes/my note.md"
+    );
+  });
+
+  it("handles even backslashes before pipe in table cells and Ctrl++ shortcut matching", () => {
+    expect(escapeTableCellValue("a\\\\|b")).toBe("a\\\\\\|b");
+    expect(escapeTableCellValue("a\\|b")).toBe("a\\|b");
+    expect(
+      matchesKeyboardShortcut(
+        new KeyboardEvent("keydown", { key: "+", ctrlKey: true }),
+        "Ctrl++"
+      )
+    ).toBe(true);
+  });
+
+  it("does not leave stray backslashes from <br> in pasted HTML tables or trailing paragraphs", () => {
+    const tableMd = convertClipboardHtmlToMarkdown(
+      "<table><tr><th>Col</th></tr><tr><td>line1<br>line2</td></tr></table>"
+    );
+    expect(tableMd).not.toContain("\\");
+    const pMd = convertClipboardHtmlToMarkdown("<p>Hello<br></p>");
+    expect(pMd).toBe("Hello");
   });
 });

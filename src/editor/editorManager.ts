@@ -430,6 +430,17 @@ export class EditorManager {
             event.preventDefault();
             return true;
           }
+          // Excel/Word copy both `text/html` (table/rich text) and a fallback `image/png`; prefer rich HTML when present.
+          const html = event.clipboardData?.getData("text/html");
+          if (html && /<(table|tr|th|td|p|h[1-6]|ul|ol|li|pre|blockquote)\b/i.test(html)) {
+            const md = convertClipboardHtmlToMarkdown(html);
+            if (md !== null) {
+              event.preventDefault();
+              view.dispatch(view.state.replaceSelection(md), { userEvent: "input.paste" });
+              return true;
+            }
+          }
+
           const items = event.clipboardData?.items;
           if (items) {
             for (const item of Array.from(items)) {
@@ -453,7 +464,6 @@ export class EditorManager {
             }
           }
 
-          const html = event.clipboardData?.getData("text/html");
           if (html) {
             const md = convertClipboardHtmlToMarkdown(html);
             if (md !== null) {
@@ -611,8 +621,8 @@ export class EditorManager {
     if (lineNum < 1 || lineNum > doc.lines) return;
     const line = doc.line(lineNum);
     const updated = checked
-      ? line.text.replace(/^(\s*[-*+]\s+\[)[ ](\])/, "$1x$2")
-      : line.text.replace(/^(\s*[-*+]\s+\[)[xX](\])/, "$1 $2");
+      ? line.text.replace(/^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)[ ](\])/, "$1x$2")
+      : line.text.replace(/^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)[xX](\])/, "$1 $2");
     if (updated !== line.text) {
       this.view.dispatch({
         changes: { from: line.from, to: line.to, insert: updated },

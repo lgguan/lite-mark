@@ -74,8 +74,51 @@ fn persist_window_state_if_needed(app_handle: &tauri::AppHandle, force: bool) {
     }
 }
 
-fn pending_stdin_handoff_path() -> std::path::PathBuf {
-    resolve_data_dir().join("pending_stdin.txt")
+fn write_pending_stdin_handoff(bytes: &[u8]) {
+    let dir = resolve_data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = dir.join(format!("pending_stdin_{}_{}.txt", ts, std::process::id()));
+    let _ = std::fs::write(path, bytes);
+}
+
+fn take_latest_pending_stdin_handoff() -> Option<Vec<u8>> {
+    let dir = resolve_data_dir();
+    let mut matches: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.starts_with("pending_stdin_") && n.ends_with(".txt"))
+                .unwrap_or(false)
+        })
+        .collect();
+    matches.sort();
+    let newest = matches.pop()?;
+    let bytes = std::fs::read(&newest).ok();
+    let _ = std::fs::remove_file(&newest);
+    bytes
+}
+
+fn cleanup_pending_stdin_handoffs() {
+    let dir = resolve_data_dir();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n == "pending_stdin.txt" || (n.starts_with("pending_stdin_") && n.ends_with(".txt")))
+                .unwrap_or(false)
+            {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
 }
 
 fn read_piped_stdin_text() -> Option<String> {
@@ -113,7 +156,7 @@ pub fn run() {
 
     if initial_action.read_stdin {
         if let Some(text) = read_piped_stdin_text() {
-            let _ = std::fs::write(pending_stdin_handoff_path(), text.as_bytes());
+            write_pending_stdin_handoff(text.as_bytes());
             initial_action.stdin_content = Some(text);
         }
     }
@@ -131,9 +174,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd_str| {
             let mut action = parse_cli_args(&argv, std::path::Path::new(&cwd_str));
             if action.read_stdin {
-                let handoff = pending_stdin_handoff_path();
-                if let Ok(bytes) = std::fs::read(&handoff) {
-                    let _ = std::fs::remove_file(&handoff);
+                if let Some(bytes) = take_latest_pending_stdin_handoff() {
                     let (text, _, _) = decode_markdown_bytes(&bytes);
                     action.stdin_content = Some(text);
                 }
@@ -147,7 +188,7 @@ pub fn run() {
         }))
         .manage(app_state)
         .setup(|app| {
-            let _ = std::fs::remove_file(pending_stdin_handoff_path());
+            cleanup_pending_stdin_handoffs();
             std::thread::spawn(|| {
                 commands::windows_install::reconcile_nsis_install();
             });

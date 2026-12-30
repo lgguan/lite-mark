@@ -123,19 +123,8 @@ export function findMultiLineBlocks(state: EditorView["state"]): MultiLineBlockC
     });
   }
 
-  // 2. Display math blocks $$...$$
-  const mathRegex = /^[ \t]*\$\$[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\$\$[ \t]*(?=\r?\n|$)/gm;
-  let m: RegExpExecArray | null;
-  while ((m = mathRegex.exec(text)) !== null) {
-    pushCandidate({
-      from: m.index,
-      to: m.index + m[0].length,
-      kind: "math",
-      raw: m[1],
-    });
-  }
-
-  // 3. Syntax tree blocks: FencedCode (mermaid / math), Table, GitHub Alerts
+  // 2. Syntax tree blocks FIRST: FencedCode (mermaid / math / code), Table, GitHub Alerts
+  // Scanning FencedCode before $$...$$ prevents math regex from matching inside code fences.
   const tree = ensureSyntaxTree(state, state.doc.length, 50) ?? syntaxTree(state);
   tree.iterate({
     enter(node) {
@@ -147,8 +136,6 @@ export function findMultiLineBlocks(state: EditorView["state"]): MultiLineBlockC
         const info = startLine.text.replace(/^[ \t]*[`~]{3,}/, "").trim();
         const lang = info.split(/\s+/)[0]?.toLowerCase() ?? "";
         if (lang === "mermaid" || lang === "math" || lang === "katex") {
-          const innerFrom = Math.min(startLine.to + 1, endLine.from);
-          const innerTo = Math.max(innerFrom, endLine.from - (endLine.text.match(/^[ \t]*[`~]{3,}/) ? 1 : 0));
           const innerLines: string[] = [];
           for (let ln = startLine.number + 1; ln < endLine.number; ln++) {
             innerLines.push(doc.line(ln).text);
@@ -157,8 +144,6 @@ export function findMultiLineBlocks(state: EditorView["state"]): MultiLineBlockC
           if (!/^[ \t]*[`~]{3,}[ \t]*$/.test(endLine.text) && endLine.number > startLine.number) {
             innerLines.push(endLine.text);
           }
-          void innerFrom;
-          void innerTo;
           pushCandidate({
             from: startLine.from,
             to: endLine.to,
@@ -205,6 +190,18 @@ export function findMultiLineBlocks(state: EditorView["state"]): MultiLineBlockC
       return true;
     },
   });
+
+  // 3. Display math blocks $$...$$ (scanned after FencedCode so code fences are respected)
+  const mathRegex = /^[ \t]*\$\$[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\$\$[ \t]*(?=\r?\n|$)/gm;
+  let m: RegExpExecArray | null;
+  while ((m = mathRegex.exec(text)) !== null) {
+    pushCandidate({
+      from: m.index,
+      to: m.index + m[0].length,
+      kind: "math",
+      raw: m[1],
+    });
+  }
 
   // 4. <details>...</details> collapsible HTML blocks (outside code/frontmatter)
   const detailsRegex = /^[ \t]*<details(?:\s[^>]*)?>[\s\S]*?<\/details>[ \t]*(?=\r?\n|$)/gm;

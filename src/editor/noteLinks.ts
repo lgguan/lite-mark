@@ -184,13 +184,33 @@ export function buildNewNotePath(
   currentDocPath: string | null,
   workspaceRoot: string | null
 ): string | null {
-  const clean = normalizePath(rawTarget.trim()).replace(/^\.\//, "");
+  let trimmed = rawTarget.trim();
+  if (trimmed.startsWith("<") && trimmed.endsWith(">")) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  try {
+    trimmed = decodeURIComponent(trimmed);
+  } catch {
+    // Keep raw target if percent-encoding is malformed
+  }
+  const clean = normalizePath(trimmed).replace(/^\.\//, "");
   if (!clean) return null;
+  // Block absolute paths, drive letters, UNC paths, and null bytes
+  if (/^[a-zA-Z]:|^\/|^\\|\0/.test(clean)) return null;
+
   const hasKnownExt = NOTE_EXTENSIONS.some((ext) => clean.toLowerCase().endsWith(ext));
   const withExt = hasKnownExt ? clean : `${clean}.md`;
   const baseDir = currentDocPath ? splitDir(currentDocPath) : workspaceRoot ? normalizePath(workspaceRoot) : "";
   if (!baseDir) return null;
-  return resolveRelativePath(baseDir, withExt);
+  const resolved = resolveRelativePath(baseDir, withExt);
+
+  // Prevent path traversal (`../`) from escaping the workspace root (or current doc dir when no workspace is open)
+  const boundary = normalizePath(workspaceRoot || baseDir).replace(/\/+$/, "").toLowerCase();
+  const resolvedLower = resolved.toLowerCase();
+  if (resolvedLower !== boundary && !resolvedLower.startsWith(`${boundary}/`)) {
+    return null;
+  }
+  return resolved;
 }
 
 /**

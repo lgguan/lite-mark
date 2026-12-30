@@ -255,7 +255,9 @@ export type TableMutation =
 export function escapeTableCellValue(raw: string): string {
   return raw
     .replace(/\r?\n/g, "<br>")
-    .replace(/(?<!\\)\|/g, "\\|")
+    .replace(/(\\*)(\|)/g, (_m, bs: string, pipe: string) =>
+      bs.length % 2 === 1 ? `${bs}${pipe}` : `${bs}\\${pipe}`
+    )
     .trim();
 }
 

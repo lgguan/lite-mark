@@ -371,10 +371,12 @@ fn escape_css_style_tag(css: &str) -> String {
 }
 
 fn is_unc_network_path(p: &Path) -> bool {
-    let s = p.to_string_lossy();
-    s.starts_with(r"\\") && !s.starts_with(r"\\?\")
-        || s.starts_with("//")
-        || s.starts_with(r"\\?\UNC\")
+    let lower = p.to_string_lossy().to_ascii_lowercase();
+    (lower.starts_with(r"\\") && !lower.starts_with(r"\\?\"))
+        || lower.starts_with("//")
+        || lower.starts_with(r"/\")
+        || lower.starts_with(r"\/")
+        || lower.starts_with(r"\\?\unc\")
 }
 
 fn canonical_norm_key(p: &Path) -> String {
@@ -407,12 +409,22 @@ fn is_broad_system_or_home_dir(dir: &Path) -> bool {
             }
         }
     }
-    // Also reject shallow roots like `C:\Users`
-    dir.components().count() <= 3
+    // Reject drive roots and direct `X:\Users` root, while allowing top-level repos like `D:\repo`.
+    if dir.parent().and_then(|p| p.parent()).is_none() {
+        if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+            if matches!(
+                name.to_ascii_lowercase().as_str(),
+                "users" | "windows" | "program files" | "program files (x86)" | "programdata"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn validate_export_image_candidate(candidate: PathBuf, doc_dir: Option<&Path>) -> Option<PathBuf> {
-    if is_unc_network_path(&candidate) || !candidate.is_file() || !is_image_ext(&candidate) {
+    if is_unc_network_path(&candidate) || !is_image_ext(&candidate) || !candidate.is_file() {
         return None;
     }
     let meta = fs::metadata(&candidate).ok()?;
@@ -538,6 +550,85 @@ fn resolve_local_image_path(raw_src: &str, doc_dir: Option<&Path>) -> Option<Pat
     None
 }
 
+fn find_html_tag_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut quote: u8 = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'>' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_src_attr_value_range(tag: &str) -> Option<(usize, usize)> {
+    let bytes = tag.as_bytes();
+    let mut i = 4; // skip "<img"
+    while i < bytes.len() {
+        // Skip whitespace
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let name = &bytes[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let (val_start, val_end) = if bytes[i] == b'"' || bytes[i] == b'\'' {
+                let q = bytes[i];
+                i += 1;
+                let vs = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                let ve = i;
+                if i < bytes.len() {
+                    i += 1;
+                }
+                (vs, ve)
+            } else {
+                let vs = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                (vs, i)
+            };
+            if name.eq_ignore_ascii_case(b"src") {
+                return Some((val_start, val_end));
+            }
+        }
+    }
+    None
+}
+
 /// Inline local `<img ... src="...">` paths as Base64 data URIs or file:// URLs (never touches code blocks).
 pub fn rewrite_html_images(html: &str, doc_path: Option<&str>, inline: bool) -> String {
     let doc_dir = doc_path.and_then(|p| Path::new(p).parent());
@@ -553,10 +644,10 @@ pub fn rewrite_html_images(html: &str, doc_path: Option<&str>, inline: bool) -> 
         let lt = pos + rel_lt;
         out.push_str(&html[pos..lt]);
 
-        let after_lt = &html[lt + 1..];
-        let is_img_tag = after_lt.len() >= 4
-            && after_lt[..3].eq_ignore_ascii_case("img")
-            && matches!(after_lt.as_bytes()[3], b' ' | b'\t' | b'\r' | b'\n' | b'/');
+        let after_lt_bytes = &bytes[lt + 1..];
+        let is_img_tag = after_lt_bytes.len() >= 4
+            && after_lt_bytes[..3].eq_ignore_ascii_case(b"img")
+            && matches!(after_lt_bytes[3], b' ' | b'\t' | b'\r' | b'\n' | b'/');
 
         if !is_img_tag {
             out.push('<');
@@ -564,43 +655,40 @@ pub fn rewrite_html_images(html: &str, doc_path: Option<&str>, inline: bool) -> 
             continue;
         }
 
-        let Some(rel_gt) = html[lt..].find('>') else {
+        let Some(rel_gt) = find_html_tag_end(&html[lt..]) else {
             out.push_str(&html[lt..]);
             break;
         };
         let tag_end = lt + rel_gt + 1;
         let tag_slice = &html[lt..tag_end];
 
-        // Rewrite `src="..."` attribute inside this `<img ...>` tag only.
-        if let Some(src_pos) = tag_slice.find("src=\"") {
-            let val_start = src_pos + 5;
-            if let Some(rel_end_q) = tag_slice[val_start..].find('"') {
-                let raw_attr = &tag_slice[val_start..val_start + rel_end_q];
-                let decoded_attr = decode_basic_html_entities(raw_attr);
-                let replacement =
-                    if let Some(local_path) = resolve_local_image_path(&decoded_attr, doc_dir) {
-                        if inline {
-                            if let Ok(img_bytes) = fs::read(&local_path) {
-                                let mime = mime_from_ext(&local_path);
-                                let b64 = STANDARD.encode(img_bytes);
-                                format!("data:{mime};base64,{b64}")
-                            } else {
-                                raw_attr.to_string()
-                            }
+        // Rewrite `src` attribute inside this `<img ...>` tag only (ignores `data-src`, supports single/double quotes).
+        if let Some((val_start, val_end)) = find_src_attr_value_range(tag_slice) {
+            let raw_attr = &tag_slice[val_start..val_end];
+            let decoded_attr = decode_basic_html_entities(raw_attr);
+            let replacement =
+                if let Some(local_path) = resolve_local_image_path(&decoded_attr, doc_dir) {
+                    if inline {
+                        if let Ok(img_bytes) = fs::read(&local_path) {
+                            let mime = mime_from_ext(&local_path);
+                            let b64 = STANDARD.encode(img_bytes);
+                            format!("data:{mime};base64,{b64}")
                         } else {
-                            Url::from_file_path(&local_path)
-                                .map(|u| escape_html_text(u.as_str()))
-                                .unwrap_or_else(|_| raw_attr.to_string())
+                            raw_attr.to_string()
                         }
                     } else {
-                        raw_attr.to_string()
-                    };
-                out.push_str(&tag_slice[..val_start]);
-                out.push_str(&replacement);
-                out.push_str(&tag_slice[val_start + rel_end_q..]);
-                pos = tag_end;
-                continue;
-            }
+                        Url::from_file_path(&local_path)
+                            .map(|u| escape_html_text(u.as_str()))
+                            .unwrap_or_else(|_| raw_attr.to_string())
+                    }
+                } else {
+                    raw_attr.to_string()
+                };
+            out.push_str(&tag_slice[..val_start]);
+            out.push_str(&replacement);
+            out.push_str(&tag_slice[val_end..]);
+            pos = tag_end;
+            continue;
         }
 
         out.push_str(tag_slice);
@@ -978,8 +1066,12 @@ pub async fn export_pdf(
     use webview2_com::PrintToPdfCompletedHandler;
     use windows::core::{Interface, HSTRING};
 
-    let html = build_standalone_html(&payload, true);
-    let tmp_html = create_temp_export_file(&html)?;
+    let tmp_html = tauri::async_runtime::spawn_blocking(move || {
+        let html = build_standalone_html(&payload, true);
+        create_temp_export_file(&html)
+    })
+    .await
+    .map_err(|e| format!("准备 PDF 导出任务失败: {e}"))??;
     let mut cleanup = ExportCleanup {
         tmp_html: tmp_html.clone(),
         win: None,
@@ -1033,23 +1125,38 @@ pub async fn export_pdf(
             } else {
                 COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT
             };
-            let _ = settings.SetOrientation(orientation);
+            if let Err(e) = settings.SetOrientation(orientation) {
+                send_err(format!("设置页面方向失败: {e}"));
+                return;
+            }
 
             let (w_in, h_in) = match options.paper_size.as_str() {
                 "Letter" => (8.5, 11.0),
                 "A3" => (11.69, 16.54),
                 _ => (8.27, 11.69), // A4
             };
-            let _ = settings.SetPageWidth(w_in);
-            let _ = settings.SetPageHeight(h_in);
+            if let Err(e) = settings.SetPageWidth(w_in).and_then(|_| settings.SetPageHeight(h_in)) {
+                send_err(format!("设置纸张尺寸失败: {e}"));
+                return;
+            }
 
-            let margin_in = options.margin_mm.max(0.0) / 25.4;
-            let _ = settings.SetMarginTop(margin_in);
-            let _ = settings.SetMarginBottom(margin_in);
-            let _ = settings.SetMarginLeft(margin_in);
-            let _ = settings.SetMarginRight(margin_in);
-            let _ = settings.SetShouldPrintBackgrounds(options.print_backgrounds);
-            let _ = settings.SetShouldPrintHeaderAndFooter(options.display_header_footer);
+            let margin_mm = if options.margin_mm.is_finite() {
+                options.margin_mm.clamp(0.0, 50.0)
+            } else {
+                12.0
+            };
+            let margin_in = margin_mm / 25.4;
+            if let Err(e) = settings
+                .SetMarginTop(margin_in)
+                .and_then(|_| settings.SetMarginBottom(margin_in))
+                .and_then(|_| settings.SetMarginLeft(margin_in))
+                .and_then(|_| settings.SetMarginRight(margin_in))
+                .and_then(|_| settings.SetShouldPrintBackgrounds(options.print_backgrounds))
+                .and_then(|_| settings.SetShouldPrintHeaderAndFooter(options.display_header_footer))
+            {
+                send_err(format!("配置 PDF 打印参数失败: {e}"));
+                return;
+            }
 
             let h_path = HSTRING::from(&out_path_clone);
             let tx_cb = tx_invoke.clone();
@@ -1134,8 +1241,12 @@ pub async fn export_png(
     let width = options.width_px.clamp(480, 2400);
     let scale = options.scale.clamp(1.0, 3.0);
 
-    let html = build_standalone_html(&payload, true);
-    let tmp_html = create_temp_export_file(&html)?;
+    let tmp_html = tauri::async_runtime::spawn_blocking(move || {
+        let html = build_standalone_html(&payload, true);
+        create_temp_export_file(&html)
+    })
+    .await
+    .map_err(|e| format!("准备 PDF 导出任务失败: {e}"))??;
     let mut cleanup = ExportCleanup {
         tmp_html: tmp_html.clone(),
         win: None,
@@ -1398,13 +1509,19 @@ mod tests {
         fs::write(docs.join("secret.txt"), b"TOP_SECRET_TOKEN").unwrap();
         let doc = docs.join("guide.md");
 
-        // 1. Parent-relative `../images/arch.png` must inline; non-image `secret.txt` and code blocks must NOT.
-        let body = r#"<p><img src="../images/arch.png" alt="arch"></p><p><img src="secret.txt" alt="leak"></p><pre><code>&lt;img src="../images/arch.png"&gt;</code></pre>"#;
+        // 1. CJK text directly after `<p>` must NOT panic; `data-src` untouched; single-quoted `SRC` & `>` in alt work.
+        let body = r#"<p>你好世界</p><p><img alt="a>b" data-src="../images/arch.png" SRC='../images/arch.png'></p><p><img src="secret.txt" alt="leak"></p><pre><code>&lt;img src="../images/arch.png"&gt;</code></pre>"#;
         let rewritten = rewrite_html_images(body, Some(&doc.to_string_lossy()), true);
-        assert!(rewritten.contains(r#"<p><img src="data:image/png;base64,"#));
+        assert!(rewritten.contains("<p>你好世界</p>"));
+        assert!(rewritten.contains(r#"data-src="../images/arch.png""#));
+        assert!(rewritten.contains(r#"SRC='data:image/png;base64,"#));
         assert!(rewritten.contains(r#"<img src="secret.txt""#));
         assert!(!rewritten.contains("VE9QX1NFQ1JFVF9UT0tFTg"));
         assert!(rewritten.contains(r#"&lt;img src="../images/arch.png"&gt;"#));
+        assert!(is_unc_network_path(Path::new(r"\\?\unc\attacker\share\a.png")));
+        assert!(is_unc_network_path(Path::new(r"/\attacker\share\a.png")));
+        assert!(!is_broad_system_or_home_dir(Path::new(r"D:\repo")));
+        assert!(is_broad_system_or_home_dir(Path::new(r"C:\Users")));
 
         // 2. Empty `![]()` and directory `![](assets)` must not crash folder-mode portable export,
         //    and inline code backticks must not be rewritten.

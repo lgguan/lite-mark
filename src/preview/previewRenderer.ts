@@ -244,14 +244,17 @@ export class PreviewRenderer {
   }
 
   public scrollToAnchor(rawId: string): boolean {
-    const id = decodeURIComponent(rawId);
+    let id = rawId;
+    try {
+      id = decodeURIComponent(rawId);
+    } catch {
+      id = rawId;
+    }
     const escaped =
       typeof CSS !== "undefined" && typeof CSS.escape === "function"
         ? CSS.escape(id)
         : id.replace(/["\\]/g, "\\$&");
-    const targetEl =
-      this.container.querySelector<HTMLElement>(`[id="${escaped}"]`) ??
-      document.getElementById(id);
+    const targetEl = this.container.querySelector<HTMLElement>(`[id="${escaped}"]`);
     if (!targetEl) return false;
 
     const scrollParent = this.container.parentElement;
@@ -292,8 +295,11 @@ export class PreviewRenderer {
         return;
       }
 
-      // Image lightbox
+      // Image lightbox (prevent parent <a> from navigating the Tauri WebView)
       if (target.tagName === "IMG") {
+        if (target.closest("a")) {
+          e.preventDefault();
+        }
         const src = (target as HTMLImageElement).src;
         if (src) {
           this.callbacks.onOpenImageLightbox(src);
