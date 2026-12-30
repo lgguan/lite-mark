@@ -156,6 +156,10 @@ export class SettingsModalController {
     const panelShortcuts = document.getElementById("settings-panel-shortcuts")!;
 
     stabGeneral.addEventListener("click", () => {
+      if (this.recordingShortcutId) {
+        this.recordingShortcutId = null;
+        this.renderShortcuts();
+      }
       stabGeneral.classList.add("active");
       stabShortcuts.classList.remove("active");
       panelGeneral.classList.remove("hidden");
@@ -169,6 +173,12 @@ export class SettingsModalController {
       this.elShortcutsFilter?.focus();
     });
 
+    this.elShortcutsFilter?.addEventListener("focus", () => {
+      if (this.recordingShortcutId) {
+        this.recordingShortcutId = null;
+        this.renderShortcuts();
+      }
+    });
     this.elShortcutsFilter?.addEventListener("input", () => {
       this.shortcutFilterQuery = this.elShortcutsFilter.value;
       this.renderShortcuts();

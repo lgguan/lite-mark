@@ -38,10 +38,16 @@ import { createLivePreviewExtension } from "../src/editor/livePreview";
 import { ScrollSynchronizer } from "../src/preview/scrollSync";
 import { SessionController } from "../src/state/sessionController";
 import { TabStore } from "../src/state/tabStore";
-import { defaultSettings, matchesKeyboardShortcut } from "../src/state/settingsStore";
+import {
+  defaultSettings,
+  matchesKeyboardShortcut,
+  toCodeMirrorKey,
+} from "../src/state/settingsStore";
 import { showSaveConfirmModal } from "../src/ui/confirmModal";
 import { sanitizeMermaidSvg } from "../src/ui/tocOutlineController";
 import { buildNewNotePath } from "../src/editor/noteLinks";
+import { resolveMarkdownImageSrc } from "../src/preview/previewRenderer";
+import { findMultiLineBlocks } from "../src/editor/livePreview";
 
 function makeView(doc: string, readOnly = false, extraExts: any[] = []): EditorView {
   const host = document.createElement("div");
@@ -380,12 +386,13 @@ describe("Audit regressions: security, read-only, editor, scroll sync, and hot e
 
   it("blocks raw HTML SMB/UNC src, position:fixed overlays, and app-shell ID clobbering", () => {
     const html = renderMarkdownToSafeHtml(
-      `# Safe Heading\n\n<img src="//attacker.com/share/x.png"><a href="file://attacker.com/a">x</a><div id="confirm-modal" style="position:fixed;inset:0">spoof</div>`
+      `# Safe Heading\n\n<img src="//attacker.com/share/x.png"><a href="file://attacker.com/a">x</a><div id="confirm-modal" style="position:fixed;inset:0">spoof</div><div id="recent-overlay">spoof2</div>`
     );
     expect(html).not.toContain("//attacker.com");
     expect(html).not.toContain("file://attacker.com");
     expect(html).not.toContain("position:fixed");
     expect(html).not.toContain('id="confirm-modal"');
+    expect(html).not.toContain('id="recent-overlay"');
     expect(html).toContain('id="safe-heading"');
   });
 
@@ -417,5 +424,58 @@ describe("Audit regressions: security, read-only, editor, scroll sync, and hot e
     expect(tableMd).not.toContain("\\");
     const pMd = convertClipboardHtmlToMarkdown("<p>Hello<br></p>");
     expect(pMd).toBe("Hello");
+    const liMd = convertClipboardHtmlToMarkdown("<ul><li>Hello<br></li></ul>");
+    expect(liMd).toBe("- Hello");
+    const protoRel = convertClipboardHtmlToMarkdown('<a href="//evil.com/x">click</a>');
+    expect(protoRel).toBe("click");
+  });
+
+  it("blocks file: backslash/extra-slash UNC variants and CSS url(//...) / commented position:fixed", () => {
+    const html = renderMarkdownToSafeHtml(
+      `<img src="file:\\\\10.0.0.1\\share\\x.png"><img src="file:////10.0.0.1/share/x.png"><div style="background:url(//10.0.0.1/x.png);position:/*x*/fixed">box</div>`
+    );
+    expect(html).not.toContain("10.0.0.1");
+    expect(html).not.toMatch(/position\s*:\s*fixed/i);
+  });
+
+  it("resolves file:///C:/... and file://localhost/C:/... image URLs even when docPath is set and supports toCodeMirrorKey('Ctrl+Shift++')", () => {
+    expect(resolveMarkdownImageSrc("file:///C:/Users/me/a.png", "D:\\docs\\note.md")).toBe(
+      "asset://localhost/C%3A%2FUsers%2Fme%2Fa.png"
+    );
+    expect(resolveMarkdownImageSrc("file://localhost/C:/Users/me/a.png", "D:\\docs\\note.md")).toBe(
+      "asset://localhost/C%3A%2FUsers%2Fme%2Fa.png"
+    );
+    expect(toCodeMirrorKey("Ctrl+Shift++")).toBe("Mod-Shift-+");
+  });
+
+  it("skips blockquoted tables, ignores unpaired $$ inside code fences, extracts non-EOF math cleanly, and disables Smart Enter in code blocks", () => {
+    const doc = [
+      "> | A | B |",
+      "> | --- | --- |",
+      "> | 1 | 2 |",
+      "",
+      "```markdown",
+      "$$",
+      "- item inside code",
+      "```",
+      "",
+      "$$",
+      "y = 2",
+      "$$",
+      "",
+      "Trailing paragraph",
+    ].join("\n");
+    const view = makeView(doc);
+    const blocks = findMultiLineBlocks(view.state);
+    expect(blocks.some((b) => b.kind === "table")).toBe(false);
+    const mathBlocks = blocks.filter((b) => b.kind === "math");
+    expect(mathBlocks).toHaveLength(1);
+    expect(mathBlocks[0].raw.trim()).toBe("y = 2");
+
+    // Put cursor at end of `- item inside code` inside fenced code block
+    const codeLine = view.state.doc.line(7);
+    view.dispatch({ selection: EditorSelection.cursor(codeLine.to) });
+    expect(handleSmartEnter(view)).toBe(false);
+    view.destroy();
   });
 });

@@ -29,6 +29,7 @@ import {
   resolveMarkdownImageSrc,
   rewriteDomImageSources,
 } from "../preview/previewRenderer";
+import { parseTableAtLine } from "./tableCommands";
 import {
   TableEditWidget,
   flushActiveTableCell,
@@ -164,12 +165,16 @@ export function findMultiLineBlocks(state: EditorView["state"]): MultiLineBlockC
       if (node.name === "Table") {
         const startLine = doc.lineAt(node.from);
         const endLine = doc.lineAt(node.to);
-        pushCandidate({
-          from: startLine.from,
-          to: endLine.to,
-          kind: "table",
-          raw: doc.sliceString(startLine.from, endLine.to),
-        });
+        const raw = doc.sliceString(startLine.from, endLine.to);
+        // Skip blockquoted or malformed tables that TableEditWidget cannot parse (prevents blank 1x1 wipeout)
+        if (parseTableAtLine(raw.split("\n"), 0, 0) !== null) {
+          pushCandidate({
+            from: startLine.from,
+            to: endLine.to,
+            kind: "table",
+            raw,
+          });
+        }
         return false;
       }
 
@@ -191,37 +196,63 @@ export function findMultiLineBlocks(state: EditorView["state"]): MultiLineBlockC
     },
   });
 
-  // 3. Display math blocks $$...$$ (scanned after FencedCode so code fences are respected)
+  // Build a same-length masked string with occupied blocks (frontmatter / fenced code / tables)
+  // blanked out so unpaired `$$` or `<details>` inside code fences cannot corrupt later blocks.
+  let maskedText = text;
+  if (occupied.length > 0) {
+    const sortedOcc = [...occupied].sort((a, b) => a.from - b.from);
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const span of sortedOcc) {
+      const sFrom = Math.max(cursor, span.from);
+      const sTo = Math.max(sFrom, Math.min(text.length, span.to));
+      if (sFrom > cursor) parts.push(text.slice(cursor, sFrom));
+      if (sTo > sFrom) parts.push(text.slice(sFrom, sTo).replace(/[^\r\n]/g, " "));
+      cursor = sTo;
+    }
+    if (cursor < text.length) parts.push(text.slice(cursor));
+    maskedText = parts.join("");
+  }
+
+  // 3. Display math blocks $$...$$ (scanned on maskedText so code fences are respected)
   const mathRegex = /^[ \t]*\$\$[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\$\$[ \t]*(?=\r?\n|$)/gm;
   let m: RegExpExecArray | null;
-  while ((m = mathRegex.exec(text)) !== null) {
+  while ((m = mathRegex.exec(maskedText)) !== null) {
+    const matchFrom = m.index;
+    const matchTo = m.index + m[0].length;
+    const innerStart = text.indexOf("\n", matchFrom);
+    const innerEnd = text.lastIndexOf("\n", matchTo - 1);
+    const rawMath =
+      innerStart >= 0 && innerEnd > innerStart
+        ? text.slice(innerStart + 1, innerEnd).replace(/\r$/, "")
+        : m[1];
     pushCandidate({
-      from: m.index,
-      to: m.index + m[0].length,
+      from: matchFrom,
+      to: matchTo,
       kind: "math",
-      raw: m[1],
+      raw: rawMath,
     });
   }
 
   // 4. <details>...</details> collapsible HTML blocks (outside code/frontmatter)
   const detailsRegex = /^[ \t]*<details(?:\s[^>]*)?>[\s\S]*?<\/details>[ \t]*(?=\r?\n|$)/gm;
-  while ((m = detailsRegex.exec(text)) !== null) {
+  while ((m = detailsRegex.exec(maskedText)) !== null) {
     pushCandidate({
       from: m.index,
       to: m.index + m[0].length,
       kind: "details",
-      raw: m[0],
+      raw: text.slice(m.index, m.index + m[0].length),
     });
   }
 
   // 5. Dynamic [TOC] markers
   const tocRegex = /^[ \t]*\[\[?toc\]\]?[ \t]*$/gim;
-  while ((m = tocRegex.exec(text)) !== null) {
+  while ((m = tocRegex.exec(maskedText)) !== null) {
     pushCandidate({
       from: m.index,
       to: m.index + m[0].length,
       kind: "toc",
-      raw: m[0],
+      raw: text.slice(m.index, m.index + m[0].length),
     });
   }
 

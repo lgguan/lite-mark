@@ -1,6 +1,6 @@
 const SEMANTIC_HTML_RE =
   /<(?:h[1-6]|p|ul|ol|li|table|thead|tbody|tr|th|td|pre|blockquote|strong|b|em|i|del|s|strike|mark|sup|sub|code|a|img|hr)\b/i;
-const SAFE_HREF_RE = /^(?:https?:|mailto:|tel:|#|\/|\.\/|\.\.\/)/i;
+const SAFE_HREF_RE = /^(?:https?:|mailto:|tel:|#|\/(?!\/)|\.\/|\.\.\/)/i;
 
 function collapseInlineSpaces(text: string): string {
   return text.replace(/[ \t\r\n]+/g, " ");
@@ -108,6 +108,7 @@ function serializeList(listEl: Element, depth: number): string {
 
     const itemText = inlineParts
       .join("")
+      .replace(/(?:\\\s*\r?\n)+\s*$/g, "")
       .replace(/^\n+|\n+$/g, "")
       .replace(/\n{2,}/g, "\n" + indent + "  ");
     lines.push(`${indent}${prefix}${checkboxPrefix}${itemText.trim()}`);

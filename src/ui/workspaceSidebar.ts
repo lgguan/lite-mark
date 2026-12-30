@@ -65,7 +65,10 @@ export class WorkspaceSidebarController {
     }
   }
 
+  private openToken = 0;
+
   public async openFolder(dirPath: string, quiet = false): Promise<void> {
+    const token = ++this.openToken;
     this.dir = dirPath;
     this.open = true;
     localStorage.setItem("litemark:workspaceDir", dirPath);
@@ -75,9 +78,11 @@ export class WorkspaceSidebarController {
     this.applyVisibility();
     try {
       const entries = await invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath });
+      if (token !== this.openToken) return;
       this.dirCache.set(dirPath, entries);
       void invoke("watch_workspace_dir", { dirPath });
     } catch (err) {
+      if (token !== this.openToken) return;
       if (!quiet) {
         await message(String(err), { title: "LiteMark", kind: "error" });
       }
@@ -105,7 +110,9 @@ export class WorkspaceSidebarController {
       void invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath: matchKey })
         .then((entries) => {
           this.dirCache.set(matchKey, entries);
-          this.render();
+          if (!this.renamingPath && !this.pendingInput) {
+            this.render();
+          }
         })
         .catch(() => {});
     }
@@ -143,7 +150,9 @@ export class WorkspaceSidebarController {
       void invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath: matchKey })
         .then((entries) => {
           this.dirCache.set(matchKey, entries);
-          this.render();
+          if (!this.renamingPath && !this.pendingInput) {
+            this.render();
+          }
         })
         .catch(() => {});
     }

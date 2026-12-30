@@ -1032,9 +1032,27 @@ class LiteMarkApp {
         encoding: tab.encoding,
         lineEnding: tab.lineEnding,
       });
-      const pathChanged = Boolean(prevPath && normalizePathKey(prevPath) !== normalizePathKey(targetPath));
+      // Bail out if the user closed or trashed this tab while the disk write was in flight
+      if (!this.store.tabs.some((t) => t.id === tab.id)) {
+        return true;
+      }
+      const prevNorm = prevPath ? normalizePathKey(prevPath) : null;
+      const targetNorm = normalizePathKey(targetPath);
+      const pathChanged = Boolean(prevNorm && prevNorm !== targetNorm);
       if (pathChanged && prevPath) {
-        void invoke("unwatch_markdown_file", { path: prevPath });
+        const stillUsed = this.store.tabs.some(
+          (t) => t.id !== tab.id && t.filePath && normalizePathKey(t.filePath) === prevNorm
+        );
+        if (!stillUsed) {
+          void invoke("unwatch_markdown_file", { path: prevPath });
+        }
+      }
+      // If Save As overwrote a path already open in another tab, mark that duplicate externally modified
+      for (const other of this.store.tabs) {
+        if (other.id !== tab.id && other.filePath && normalizePathKey(other.filePath) === targetNorm) {
+          other.externalModified = true;
+          other.externalRemoved = false;
+        }
       }
       tab.filePath = targetPath;
       tab.title = extractFileName(targetPath);
@@ -1078,62 +1096,77 @@ class LiteMarkApp {
     }
   }
 
+  private closingTabIds = new Set<string>();
+
   private async closeTab(tabId: string, skipDirtyConfirm = false): Promise<void> {
+    if (this.closingTabIds.has(tabId)) return;
     const tab = this.store.tabs.find((t) => t.id === tabId);
     if (!tab) return;
+    this.closingTabIds.add(tabId);
+    try {
+      if (tab.id === this.mountedTabId) {
+        flushActiveTableCell(this.editor.view);
+      }
 
-    if (tab.id === this.mountedTabId) {
-      flushActiveTableCell(this.editor.view);
-    }
-
-    if (tab.isDirty && !skipDirtyConfirm) {
-      const text = this.getTabText(tab);
-      if (tab.filePath || text.trim().length > 0) {
-        const choice = await showSaveConfirmModal({
-          messageText: t("dialog.closeConfirm", { title: tab.title }),
-          saveLabel: t("dialog.saveAndClose"),
-        });
-        if (choice === "cancel") return;
-        if (choice === "save") {
-          const ok = await this.saveTab(tab, false);
-          if (!ok) return;
+      if (tab.isDirty && !skipDirtyConfirm) {
+        const text = this.getTabText(tab);
+        if (tab.filePath || text.trim().length > 0) {
+          const choice = await showSaveConfirmModal({
+            messageText: t("dialog.closeConfirm", { title: tab.title }),
+            saveLabel: t("dialog.saveAndClose"),
+          });
+          if (choice === "cancel") return;
+          if (choice === "save") {
+            const ok = await this.saveTab(tab, false);
+            if (!ok) return;
+          }
         }
       }
-    }
 
-    this.cancelDraftTimer(tab.id);
-    this.cancelAutoSaveTimer(tab.id);
-    if (tab.filePath) {
-      void invoke("unwatch_markdown_file", { path: tab.filePath });
-    }
-    void invoke("clear_draft", { tabId: tab.id });
+      if (!this.store.tabs.some((t) => t.id === tabId)) return;
 
-    if (this.mountedTabId === tab.id) {
-      this.mountedTabId = null;
-    }
-    if (this.compare.mountedTabId === tab.id) {
-      this.compare.mountedTabId = null;
-    }
-
-    const { nextActiveId } = this.store.removeTab(tabId);
-    if (this.compare.rightTabId === tabId) {
-      this.compare.rightTabId = nextActiveId;
-    }
-    if (this.compare.active) {
-      this.compare.populateSelects();
-      this.compare.renderRightPane();
-    }
-
-    if (nextActiveId) {
-      if (nextActiveId === this.mountedTabId) {
-        this.renderTabBar();
-        this.persistSession();
-      } else {
-        this.activateTab(nextActiveId);
+      this.cancelDraftTimer(tab.id);
+      this.cancelAutoSaveTimer(tab.id);
+      if (tab.filePath) {
+        const normClosing = normalizePathKey(tab.filePath);
+        const stillOpenElsewhere = this.store.tabs.some(
+          (t) => t.id !== tab.id && t.filePath && normalizePathKey(t.filePath) === normClosing
+        );
+        if (!stillOpenElsewhere) {
+          void invoke("unwatch_markdown_file", { path: tab.filePath });
+        }
       }
-    } else {
-      const fresh = this.createTab({});
-      this.activateTab(fresh.id);
+      void invoke("clear_draft", { tabId: tab.id });
+
+      if (this.mountedTabId === tab.id) {
+        this.mountedTabId = null;
+      }
+      if (this.compare.mountedTabId === tab.id) {
+        this.compare.mountedTabId = null;
+      }
+
+      const { nextActiveId } = this.store.removeTab(tabId);
+      if (this.compare.rightTabId === tabId) {
+        this.compare.rightTabId = nextActiveId;
+      }
+      if (this.compare.active) {
+        this.compare.populateSelects();
+        this.compare.renderRightPane();
+      }
+
+      if (nextActiveId) {
+        if (nextActiveId === this.mountedTabId) {
+          this.renderTabBar();
+          this.persistSession();
+        } else {
+          this.activateTab(nextActiveId);
+        }
+      } else {
+        const fresh = this.createTab({});
+        this.activateTab(fresh.id);
+      }
+    } finally {
+      this.closingTabIds.delete(tabId);
     }
   }
 
@@ -1305,14 +1338,13 @@ class LiteMarkApp {
       this.elPreviewContent.style.fontSize = `${this.settings.previewFontSize}px`;
       this.elComparePreviewContent.style.fontSize = `${this.settings.previewFontSize}px`;
       this.editor.applyAppearance(this.getEditorAppearance());
-      const rightTab = this.compare?.rightTabId
-        ? this.store.tabs.find((t) => t.id === this.compare.rightTabId)
-        : undefined;
+      const rightId = this.compare?.mountedTabId ?? this.compare?.rightTabId;
+      const rightTab = rightId ? this.store.tabs.find((t) => t.id === rightId) : undefined;
       this.compareEditor.applyAppearance(
         this.getEditorAppearance({
           viewMode: "editor",
           docPath: rightTab?.filePath ?? null,
-          readOnly: true,
+          readOnly: Boolean(rightTab?.readOnly),
         })
       );
 
@@ -3134,12 +3166,15 @@ class LiteMarkApp {
             if (confirmModal && !confirmModal.classList.contains("hidden")) {
               return;
             }
-            const closableIds = ["settings-overlay", "export-modal", "recent-modal"];
+            const closableIds = ["settings-overlay", "export-modal", "recent-overlay", "palette-overlay"];
             for (const id of closableIds) {
               const el = document.getElementById(id);
               if (el && !el.classList.contains("hidden")) {
                 e.preventDefault();
                 el.classList.add("hidden");
+                if (id === "palette-overlay") {
+                  this.editor.view.focus();
+                }
                 return;
               }
             }

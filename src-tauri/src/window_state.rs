@@ -115,13 +115,7 @@ pub fn save_window_state(path: &Path, state: &WindowState) -> std::io::Result<()
     }
     let json = serde_json::to_string_pretty(state)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_path = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), unique));
-    fs::write(&tmp_path, json)?;
-    fs::rename(&tmp_path, path)
+    crate::commands::file_ops::write_atomic(path, json.as_bytes())
 }
 
 #[cfg(test)]

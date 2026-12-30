@@ -10,7 +10,7 @@ use tauri::{Emitter, LogicalSize, Manager, Size, WindowEvent};
 
 use cli::{parse_cli_args, print_to_parent_console, CliLaunchAction, CLI_HELP_TEXT};
 use commands::export::{
-    export_html, export_markdown_portable, export_pdf, export_png,
+    export_html, export_markdown_portable, export_pdf, export_png, export_svg,
 };
 use commands::file_ops::{
     cleanup_unused_images, clear_draft, create_workspace_folder, decode_markdown_bytes,
@@ -74,7 +74,7 @@ fn persist_window_state_if_needed(app_handle: &tauri::AppHandle, force: bool) {
     }
 }
 
-fn write_pending_stdin_handoff(bytes: &[u8]) {
+fn write_pending_stdin_handoff(bytes: &[u8]) -> std::path::PathBuf {
     let dir = resolve_data_dir();
     let _ = std::fs::create_dir_all(&dir);
     let ts = std::time::SystemTime::now()
@@ -82,7 +82,8 @@ fn write_pending_stdin_handoff(bytes: &[u8]) {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let path = dir.join(format!("pending_stdin_{}_{}.txt", ts, std::process::id()));
-    let _ = std::fs::write(path, bytes);
+    let _ = std::fs::write(&path, bytes);
+    path
 }
 
 fn take_latest_pending_stdin_handoff() -> Option<Vec<u8>> {
@@ -105,17 +106,32 @@ fn take_latest_pending_stdin_handoff() -> Option<Vec<u8>> {
     bytes
 }
 
-fn cleanup_pending_stdin_handoffs() {
+fn cleanup_pending_stdin_handoffs(own_file: Option<&std::path::Path>) {
+    if let Some(p) = own_file {
+        let _ = std::fs::remove_file(p);
+    }
     let dir = resolve_data_dir();
+    let now = std::time::SystemTime::now();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n == "pending_stdin.txt" || (n.starts_with("pending_stdin_") && n.ends_with(".txt")))
-                .unwrap_or(false)
-            {
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name == "pending_stdin.txt" {
                 let _ = std::fs::remove_file(&p);
+            } else if name.starts_with("pending_stdin_") && name.ends_with(".txt") {
+                // Only prune stale handoffs older than 60s so concurrent second-instance launches aren't wiped
+                let is_stale = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|mt| now.duration_since(mt).ok())
+                    .map(|age| age.as_secs() > 60)
+                    .unwrap_or(false);
+                if is_stale {
+                    let _ = std::fs::remove_file(&p);
+                }
             }
         }
     }
@@ -154,9 +170,10 @@ pub fn run() {
         return;
     }
 
+    let mut own_stdin_handoff: Option<std::path::PathBuf> = None;
     if initial_action.read_stdin {
         if let Some(text) = read_piped_stdin_text() {
-            write_pending_stdin_handoff(text.as_bytes());
+            own_stdin_handoff = Some(write_pending_stdin_handoff(text.as_bytes()));
             initial_action.stdin_content = Some(text);
         }
     }
@@ -187,8 +204,8 @@ pub fn run() {
             let _ = app.emit("cli-launch-request", action);
         }))
         .manage(app_state)
-        .setup(|app| {
-            cleanup_pending_stdin_handoffs();
+        .setup(move |app| {
+            cleanup_pending_stdin_handoffs(own_stdin_handoff.as_deref());
             std::thread::spawn(|| {
                 commands::windows_install::reconcile_nsis_install();
             });
@@ -324,6 +341,7 @@ pub fn run() {
             export_markdown_portable,
             export_pdf,
             export_png,
+            export_svg,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LiteMark");

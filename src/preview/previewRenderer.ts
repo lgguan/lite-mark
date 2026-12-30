@@ -190,6 +190,13 @@ export function resolveMarkdownImageSrc(raw: string, docPath: string | null): st
   }
 
   try {
+    if (/^file:/i.test(decoded)) {
+      const normalizedFileUrl = decoded.replace(/\\/g, "/");
+      const fileUrlMatch = normalizedFileUrl.match(/^file:\/\/(?:localhost)?\/([a-zA-Z]:\/.*)$/i);
+      if (fileUrlMatch) {
+        return convertFileSrc(fileUrlMatch[1]);
+      }
+    }
     if (/^[a-zA-Z]:[\\/]/.test(decoded)) {
       return convertFileSrc(decoded.replace(/\\/g, "/"));
     }

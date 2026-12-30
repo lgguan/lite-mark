@@ -142,6 +142,7 @@ fn find_image_open_outside_code(line: &str, start: usize) -> Option<usize> {
                 ticks += 1;
             }
             i += ticks;
+            let after_open = i;
             // Find matching closing backtick run of exact length `ticks`
             let mut found_close = false;
             while i < bytes.len() {
@@ -160,7 +161,8 @@ fn find_image_open_outside_code(line: &str, start: usize) -> Option<usize> {
                 }
             }
             if !found_close {
-                return None;
+                // Per CommonMark, an unmatched backtick run is literal text, not an open code span.
+                i = after_open;
             }
             continue;
         }
@@ -977,6 +979,25 @@ pub async fn export_html(
     .map_err(|e| format!("导出 HTML 失败: {e}"))?
 }
 
+#[tauri::command]
+pub async fn export_svg(output_path: String, svg_content: String) -> Result<ExportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let out_p = PathBuf::from(&output_path);
+        if let Some(parent) = out_p.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).map_err(|e| format!("无法创建导出目录: {e}"))?;
+        }
+        let bytes = svg_content.into_bytes();
+        let len = bytes.len();
+        write_atomic(&out_p, &bytes).map_err(|e| format!("写入 SVG 失败: {e}"))?;
+        Ok(ExportResult {
+            output_path,
+            bytes_written: len,
+        })
+    })
+    .await
+    .map_err(|e| format!("导出 SVG 失败: {e}"))?
+}
+
 struct ExportCleanup {
     tmp_html: PathBuf,
     win: Option<tauri::WebviewWindow>,
@@ -1524,8 +1545,8 @@ mod tests {
         assert!(is_broad_system_or_home_dir(Path::new(r"C:\Users")));
 
         // 2. Empty `![]()` and directory `![](assets)` must not crash folder-mode portable export,
-        //    and inline code backticks must not be rewritten.
-        let md = "![empty]()\n![dir](assets)\n![ok](../images/arch.png)\nInline `![code](../images/arch.png)`\n";
+        //    inline code backticks must not be rewritten, and an unmatched backtick must not skip later images.
+        let md = "![empty]()\n![dir](assets)\nUse ` for code ![ok](../images/arch.png)\nInline `![code](../images/arch.png)`\n";
         let out_md = repo.join("out").join("bundle.md");
         let (portable, count) =
             build_portable_markdown(md, Some(&doc.to_string_lossy()), &out_md, false).unwrap();

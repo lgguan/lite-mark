@@ -386,26 +386,37 @@ function ensureDomPurifyHooks(): void {
         data.keepAttr = false;
         return;
       }
-      if (lower.startsWith("file://")) {
-        const rest = val.slice(7);
-        const slashIdx = rest.indexOf("/");
-        const host = (slashIdx >= 0 ? rest.slice(0, slashIdx) : rest).toLowerCase();
-        if (host !== "" && host !== "localhost") {
+      if (lower.startsWith("file:")) {
+        const normalizedFileUrl = lower.replace(/\\/g, "/");
+        // Only allow local drive-letter file:///C:/... or file://localhost/C:/... URLs; block UNC/SMB variants
+        if (
+          !/^file:\/\/\/[a-z]:\//i.test(normalizedFileUrl) &&
+          !/^file:\/\/localhost\/[a-z]:\//i.test(normalizedFileUrl)
+        ) {
           data.keepAttr = false;
           return;
         }
       }
     } else if (attr === "style") {
-      if (/\bposition\s*:\s*fixed\b/i.test(data.attrValue)) {
-        data.attrValue = data.attrValue.replace(/\bposition\s*:\s*fixed\b/gi, "position: static");
+      const stripped = data.attrValue.replace(/\/\*[\s\S]*?\*\//g, "");
+      let nextStyle = stripped;
+      if (/\bposition\s*:\s*fixed\b/i.test(nextStyle)) {
+        nextStyle = nextStyle.replace(/\bposition\s*:\s*fixed\b/gi, "position: static");
       }
+      if (/(?:url|image-set)\s*\([^)]*(?:\/\/|\\\\|file:)/i.test(nextStyle)) {
+        nextStyle = nextStyle.replace(
+          /(?:url|image-set)\s*\([^)]*(?:\/\/|\\\\|file:)[^)]*\)/gi,
+          "none"
+        );
+      }
+      data.attrValue = nextStyle;
     } else if (attr === "id") {
       const tag = node.nodeName.toUpperCase();
       const isHeadingOrFootnote = /^H[1-6]$/.test(tag) || /^fn\d|^fnref\d/i.test(data.attrValue);
       if (!isHeadingOrFootnote) {
         // Prevent raw HTML from clobbering app-shell DOM IDs like #confirm-modal or #toolbar
         if (
-          /^(confirm-modal|settings-overlay|lightbox|palette-overlay|export-modal|recent-modal|toolbar|titlebar|btn-|app-|editor-|preview-|status-|tab-)/i.test(
+          /^(confirm-modal|settings-overlay|lightbox|palette-overlay|export-modal|recent-overlay|toolbar|titlebar|btn-|app-|editor-|preview-|status-|tab-)/i.test(
             data.attrValue
           )
         ) {

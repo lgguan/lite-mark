@@ -496,7 +496,7 @@ export class NoteNavigationController {
     for (const tab of this.deps.store.tabs) {
       if (tab.filePath) skipPaths.push(tab.filePath);
       if (tab.readOnly) continue;
-      if (wsNormPrefix && tab.filePath && !normalizePathKey(tab.filePath).startsWith(wsNormPrefix)) {
+      if (wsNormPrefix && (!tab.filePath || !normalizePathKey(tab.filePath).startsWith(wsNormPrefix))) {
         continue;
       }
       const text = this.deps.getTabText(tab);

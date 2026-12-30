@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+import { message, save } from "@tauri-apps/plugin-dialog";
 import DOMPurify from "dompurify";
 import { t } from "../i18n";
 import { TocHeadingItem } from "../preview/previewRenderer";
@@ -296,16 +298,71 @@ export class TocOutlineController {
       this.lightboxScale = Math.min(4, +(this.lightboxScale + 0.2).toFixed(2));
       this.applyLightboxSvgScale();
     });
-    document.getElementById("btn-lb-download-svg")?.addEventListener("click", (e) => {
+    document.getElementById("btn-lb-download-svg")?.addEventListener("click", async (e) => {
       e.stopPropagation();
       if (!this.lightboxSvgMarkup) return;
-      const blob = new Blob([this.lightboxSvgMarkup], { type: "image/svg+xml;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "mermaid-diagram.svg";
-      a.click();
-      URL.revokeObjectURL(url);
+      try {
+        const outputPath = await save({
+          defaultPath: "mermaid-diagram.svg",
+          filters: [{ name: "SVG", extensions: ["svg"] }],
+        });
+        if (!outputPath) return;
+        const svgContent = /xmlns\s*=/.test(this.lightboxSvgMarkup)
+          ? this.lightboxSvgMarkup
+          : this.lightboxSvgMarkup.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+        await invoke("export_svg", { outputPath, svgContent });
+      } catch (err) {
+        await message(t("dialog.saveFail", { err: String(err) }), {
+          title: t("export.failTitle"),
+          kind: "error",
+        });
+      }
+    });
+    document.getElementById("btn-lb-download-png")?.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!this.lightboxSvgMarkup) return;
+      const btn = e.currentTarget as HTMLButtonElement | null;
+      try {
+        const outputPath = await save({
+          defaultPath: "mermaid-diagram.png",
+          filters: [{ name: "PNG", extensions: ["png"] }],
+        });
+        if (!outputPath) return;
+        if (btn) btn.disabled = true;
+        const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+        const targetWidth = Math.max(
+          640,
+          Math.min(2400, Math.round(this.lightboxBaseWidth * this.lightboxScale) + 64)
+        );
+        const stylesCss = `
+          html, body { margin: 0; padding: 0; }
+          .export-body { max-width: none !important; margin: 0 !important; padding: 24px !important; }
+          .lm-mermaid-export { display: flex; justify-content: center; }
+          .lm-mermaid-export svg { width: 100%; height: auto; max-width: none; display: block; }
+        `;
+        await invoke("export_png", {
+          outputPath,
+          payload: {
+            title: "mermaid-diagram",
+            bodyHtml: `<div class="lm-mermaid-export">${this.lightboxSvgMarkup}</div>`,
+            stylesCss,
+            theme,
+            docPath: null,
+            inlineImages: true,
+          },
+          options: {
+            widthPx: targetWidth,
+            scale: 2,
+          },
+        });
+      } catch (err) {
+        await message(t("export.pngFail", { err: String(err) }), {
+          title: t("export.failTitle"),
+          kind: "error",
+        });
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     });
     document.getElementById("btn-lb-close")?.addEventListener("click", (e) => {
       e.stopPropagation();

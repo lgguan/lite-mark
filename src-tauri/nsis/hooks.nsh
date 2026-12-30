@@ -43,8 +43,10 @@
     !insertmacro CheckIfAppIsRunning "$INSTDIR\lm.exe" "LiteMark (lm)"
     Delete "$INSTDIR\lm.exe"
   ${EndIf}
-  ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
-    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cli'
+  ${If} $UpdateMode <> 1
+    ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+      ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cli'
+    ${EndIf}
   ${EndIf}
 !macroend
 

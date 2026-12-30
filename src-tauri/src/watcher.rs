@@ -139,7 +139,9 @@ impl FileWatcherManager {
                                     .retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(5));
                             }
                             guard.last_ws_emit.insert(parent_key, now);
-                            ws_parents.push(parent.to_string_lossy().into_owned());
+                            let clean_parent =
+                                crate::cli::strip_extended_path_prefix(parent.to_path_buf());
+                            ws_parents.push(clean_parent.to_string_lossy().into_owned());
                         }
                     }
                 }

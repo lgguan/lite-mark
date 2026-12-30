@@ -19,6 +19,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Normalize trailing slash so UninstallString quoting (`-InstallDir "$InstallDir"`) never escapes the closing quote.
+if ($InstallDir -and $InstallDir -notmatch '^[a-zA-Z]:\\?$') {
+    $InstallDir = $InstallDir.TrimEnd('\', '/')
+}
+
 if (-not ("Win32.NativeNotify" -as [type])) {
     Add-Type -Namespace Win32 -Name NativeNotify -MemberDefinition @"
 [System.Runtime.InteropServices.DllImport("shell32.dll")]
@@ -187,7 +192,16 @@ function Remove-CompetingInstallEntries {
         Remove-Item -Path $nsisUninstaller -Force -ErrorAction SilentlyContinue
     }
     if (($legacyScriptDir.TrimEnd('\') -ine $InstallDir.TrimEnd('\')) -and (Test-Path $legacyScriptDir)) {
-        Remove-Item -Path $legacyScriptDir -Recurse -Force -ErrorAction SilentlyContinue
+        # Only remove LiteMark binaries/scripts so any portable user data in the legacy folder is preserved.
+        foreach ($binName in @('litemark.exe', 'lm.exe', 'install-user.ps1', 'uninstall.exe')) {
+            $f = Join-Path $legacyScriptDir $binName
+            if (Test-Path $f) {
+                Remove-Item -Path $f -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if (@(Get-ChildItem -Path $legacyScriptDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+            Remove-Item -Path $legacyScriptDir -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -276,7 +290,10 @@ if ((Resolve-Path $MyInvocation.MyCommand.Path).Path -ine $installedScript) {
 
 $devReleaseDir = (Resolve-Path (Split-Path -Parent $SourceExe)).Path
 $removeFromPath = @()
-if ($devReleaseDir.TrimEnd('\') -ine $InstallDir.TrimEnd('\')) {
+if (
+    ($devReleaseDir.TrimEnd('\') -ine $InstallDir.TrimEnd('\')) -and
+    ($devReleaseDir -match '(?i)\\src-tauri\\target\\release\\?$')
+) {
     $removeFromPath += $devReleaseDir
 }
 if ($legacyScriptDir.TrimEnd('\') -ine $InstallDir.TrimEnd('\')) {

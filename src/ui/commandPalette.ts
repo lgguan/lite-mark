@@ -188,12 +188,14 @@ export class CommandPaletteController {
   private searchResults: QuickOpenEntry[] = [];
   private searchTimer: number | null = null;
   private searchToken = 0;
+  private openToken = 0;
 
   constructor(private deps: CommandPaletteDeps) {
     this.bindEvents();
   }
 
   public open(): void {
+    this.openToken++;
     this.mode = "commands";
     this.elInput.value = "";
     this.elInput.placeholder = t("palette.placeholder");
@@ -205,18 +207,22 @@ export class CommandPaletteController {
   }
 
   public async openQuickOpen(): Promise<void> {
+    const token = ++this.openToken;
     this.mode = "quick-open";
     this.elInput.value = "";
     this.elInput.placeholder = t("palette.quickOpenPlaceholder");
     this.elReplaceBar?.classList.add("hidden");
     this.selectedIndex = 0;
-    this.quickItems = (await this.deps.getQuickOpenItems?.()) ?? [];
+    const items = (await this.deps.getQuickOpenItems?.()) ?? [];
+    if (token !== this.openToken) return;
+    this.quickItems = items;
     this.render("");
     this.elOverlay.classList.remove("hidden");
     this.elInput.focus();
   }
 
   public openWorkspaceSearch(): void {
+    this.openToken++;
     this.mode = "workspace-search";
     this.elInput.value = "";
     this.elInput.placeholder = t("palette.searchPlaceholder");
@@ -229,6 +235,7 @@ export class CommandPaletteController {
   }
 
   public openGotoLine(maxLines: number, currentLine: number): void {
+    this.openToken++;
     this.mode = "goto-line";
     this.gotoMaxLines = Math.max(1, maxLines);
     this.elInput.value = String(Math.max(1, Math.min(currentLine, this.gotoMaxLines)));
@@ -341,6 +348,7 @@ export class CommandPaletteController {
       });
       this.elList.appendChild(li);
     });
+    this.elList.querySelector("li.selected")?.scrollIntoView({ block: "nearest" });
   }
 
   private renderCommands(query: string): void {
@@ -375,6 +383,7 @@ export class CommandPaletteController {
       });
       this.elList.appendChild(li);
     });
+    this.elList.querySelector("li.selected")?.scrollIntoView({ block: "nearest" });
   }
 
   private bindEvents(): void {

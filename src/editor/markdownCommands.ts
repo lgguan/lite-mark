@@ -1,3 +1,4 @@
+import { syntaxTree } from "@codemirror/language";
 import { EditorSelection, TransactionSpec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { t } from "../i18n";
@@ -422,6 +423,17 @@ export function handleSmartEnter(view: EditorView): boolean {
   const sel = state.selection.main;
   if (!sel.empty) {
     return false;
+  }
+
+  // Never auto-continue Markdown list/quote prefixes inside fenced or indented code blocks
+  let node: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(
+    state
+  ).resolveInner(sel.from, -1);
+  while (node) {
+    if (node.name === "FencedCode" || node.name === "CodeBlock") {
+      return false;
+    }
+    node = node.parent;
   }
 
   const line = state.doc.lineAt(sel.from);

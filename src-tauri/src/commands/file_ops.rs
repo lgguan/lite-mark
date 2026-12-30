@@ -1226,7 +1226,7 @@ pub(crate) fn move_path_to_trash_impl(target: &Path) -> Result<(), String> {
                 return Err("移入回收站被取消（文件可能正被占用或该磁盘不支持回收站）".into());
             }
         }
-        if target.exists() {
+        if fs::symlink_metadata(target).is_ok() {
             return Err("目标文件未能移入回收站（可能正被其他程序占用）".into());
         }
         return Ok(());

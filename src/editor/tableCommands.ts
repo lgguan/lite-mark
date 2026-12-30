@@ -99,6 +99,13 @@ function parseDelimiterRow(line: string): TableAlign[] | null {
   return aligns;
 }
 
+function isUnescapedPipe(lineText: string, idx: number): boolean {
+  if (lineText[idx] !== "|") return false;
+  let bs = 0;
+  for (let k = idx - 1; k >= 0 && lineText[k] === "\\"; k--) bs++;
+  return bs % 2 === 0;
+}
+
 function findColumnIndexAtChar(lineText: string, colChar: number): number {
   let pipesBefore = 0;
   const limit = Math.min(colChar, lineText.length);
@@ -106,7 +113,7 @@ function findColumnIndexAtChar(lineText: string, colChar: number): number {
   const startsWithPipe = lineText.trimStart().startsWith("|");
 
   for (let i = trimmedStart; i < limit; i++) {
-    if (lineText[i] === "|" && (i === 0 || lineText[i - 1] !== "\\")) {
+    if (isUnescapedPipe(lineText, i)) {
       pipesBefore++;
     }
   }
@@ -304,7 +311,7 @@ export function findTableCellDocOffset(
   let pipeCount = 0;
   const targetPipe = Math.max(0, colIndex) + 1;
   for (let i = 0; i < lineText.length; i++) {
-    if (lineText[i] === "|" && (i === 0 || lineText[i - 1] !== "\\")) {
+    if (isUnescapedPipe(lineText, i)) {
       pipeCount++;
       if (pipeCount === targetPipe) {
         const afterPipe = i + 1 < lineText.length && lineText[i + 1] === " " ? i + 2 : i + 1;

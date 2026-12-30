@@ -464,7 +464,9 @@ export function matchesKeyboardShortcut(e: KeyboardEvent, shortcut: string): boo
 }
 
 export function toCodeMirrorKey(shortcut: string): string {
-  const tokens = shortcut.split("+").map((s) => s.trim());
+  const trailingPlus = shortcut.endsWith("++");
+  const raw = trailingPlus ? shortcut.slice(0, -2) : shortcut;
+  const tokens = raw.split("+").map((s) => s.trim()).filter(Boolean);
   const out: string[] = [];
   for (const t of tokens) {
     if (t === "Ctrl") out.push("Mod");
@@ -474,5 +476,6 @@ export function toCodeMirrorKey(shortcut: string): string {
     else if (t.length === 1) out.push(t.toLowerCase());
     else out.push(t);
   }
+  if (trailingPlus) out.push("+");
   return out.join("-");
 }

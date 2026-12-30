@@ -5,6 +5,7 @@ import { renderMarkdownToSafeHtml } from "../preview/markdownEngine";
 import {
   ParsedTable,
   TableAlign,
+  escapeTableCellValue,
   findTableCellDocOffset,
   parseTableAtLine,
   runTableMutation,
@@ -157,7 +158,7 @@ function commitTableCellSession(ctrl: TableDomController): void {
 
   const val = session.input.value;
   session.dirty = false;
-  session.initialDocValue = val;
+  session.initialDocValue = unescapeTableCellValue(escapeTableCellValue(val));
 
   const docText = ctrl.view.state.doc.toString();
   const res = updateTableCellText(

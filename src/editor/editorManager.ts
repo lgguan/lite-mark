@@ -430,11 +430,12 @@ export class EditorManager {
             event.preventDefault();
             return true;
           }
-          // Excel/Word copy both `text/html` (table/rich text) and a fallback `image/png`; prefer rich HTML when present.
+          // Excel/Word copy both `text/html` (table/rich text) and a fallback `image/png`; prefer rich HTML when present,
+          // except when the HTML is just a single standalone `<img>` wrapper (e.g. `<p><img src="file:///Temp/..."></p>`).
           const html = event.clipboardData?.getData("text/html");
           if (html && /<(table|tr|th|td|p|h[1-6]|ul|ol|li|pre|blockquote)\b/i.test(html)) {
             const md = convertClipboardHtmlToMarkdown(html);
-            if (md !== null) {
+            if (md !== null && !/^!\[[^\]]*\]\([^)]+\)$/.test(md.trim())) {
               event.preventDefault();
               view.dispatch(view.state.replaceSelection(md), { userEvent: "input.paste" });
               return true;

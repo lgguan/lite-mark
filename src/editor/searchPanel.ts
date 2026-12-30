@@ -654,12 +654,22 @@ export function createSublimeSearchPanel(view: EditorView): Panel {
       if (!cur.done && cur.value.from === sel.from && cur.value.to === sel.to) {
         let replacement = unescapeReplaceText(query.replace);
         if (flagRegexp && query.search) {
-          try {
-            const re = new RegExp(query.search, flagCase ? "u" : "iu");
-            const matchedText = view.state.doc.sliceString(sel.from, sel.to);
-            replacement = matchedText.replace(re, replacement);
-          } catch {
-            // Fall back to unescaped replacement on invalid regex
+          const matchArr = (cur.value as { match?: RegExpExecArray }).match;
+          if (matchArr) {
+            replacement = replacement.replace(/\$([$&1-9])/g, (_all, tok: string) => {
+              if (tok === "$") return "$";
+              if (tok === "&") return matchArr[0] ?? "";
+              const idx = Number(tok);
+              return matchArr[idx] ?? "";
+            });
+          } else {
+            try {
+              const re = new RegExp(query.search, flagCase ? "u" : "iu");
+              const matchedText = view.state.doc.sliceString(sel.from, sel.to);
+              replacement = matchedText.replace(re, replacement);
+            } catch {
+              // Fall back to unescaped replacement on invalid regex
+            }
           }
         }
         view.dispatch({
