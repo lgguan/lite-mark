@@ -1,0 +1,307 @@
+import DOMPurify from "dompurify";
+import { t } from "../i18n";
+import { TocHeadingItem } from "../preview/previewRenderer";
+import { ContextMenuController } from "./contextMenu";
+
+export interface TocOutlineDeps {
+  contextMenu: ContextMenuController;
+  isWysiwygActive: () => boolean;
+  getCursorLine: () => number;
+  jumpToEditorLine: (line: number) => void;
+  scrollToPreviewAnchor: (id: string) => void;
+  recordNavPosition: () => void;
+}
+
+/**
+ * Manages the right-hand TOC outline (filtering, folding, active heading tracking)
+ * and the full-screen Image / Mermaid diagram lightbox.
+ */
+export class TocOutlineController {
+  public headings: TocHeadingItem[] = [];
+  private collapsedIndexes = new Set<number>();
+  private filterQuery = "";
+  private lastHeadingsSig = "";
+  private lightboxSvgMarkup = "";
+  private lightboxScale = 1;
+  private lightboxBaseWidth = 640;
+
+  private elTocSidebar = document.getElementById("toc-sidebar")!;
+  private elTocList = document.getElementById("toc-list")!;
+  private elPreviewPane = document.getElementById("preview-pane")!;
+  private elPreviewContent = document.getElementById("preview-content")!;
+  public readonly elLightbox = document.getElementById("lightbox")!;
+  private elLightboxImg = document.getElementById("lightbox-img") as HTMLImageElement;
+  private elLightboxSvgStage = document.getElementById("lightbox-svg-stage")!;
+  private elLightboxControls = document.getElementById("lightbox-controls")!;
+
+  constructor(private deps: TocOutlineDeps) {}
+
+  public setFilterQuery(query: string): void {
+    this.filterQuery = query;
+    this.render(true);
+  }
+
+  public setHeadings(next: TocHeadingItem[], resetFold = false): void {
+    const sig = next.map((h) => `${h.level}:${h.id}:${h.line ?? ""}:${h.text}`).join("|");
+    this.headings = next;
+    if (resetFold) {
+      this.collapsedIndexes.clear();
+    }
+    if (!resetFold && sig === this.lastHeadingsSig && this.elTocList.childElementCount > 0) {
+      this.updateActiveItem();
+      return;
+    }
+    this.lastHeadingsSig = sig;
+    this.render(true);
+  }
+
+  public render(force = false): void {
+    if (!force && this.headings.length > 0 && this.elTocList.childElementCount > 0) {
+      this.updateActiveItem();
+      return;
+    }
+    this.elTocList.innerHTML = "";
+    if (this.headings.length === 0) {
+      this.elTocList.innerHTML = `<div class="toc-empty">${t("toc.empty")}</div>`;
+      return;
+    }
+
+    const query = this.filterQuery.trim().toLowerCase();
+    const minLevel = Math.min(...this.headings.map((h) => h.level));
+    let hiddenBelowLevel: number | null = null;
+    let renderedCount = 0;
+
+    this.headings.forEach((item, idx) => {
+      if (query) {
+        if (!item.text.toLowerCase().includes(query)) return;
+      } else if (hiddenBelowLevel !== null) {
+        if (item.level > hiddenBelowLevel) return;
+        hiddenBelowLevel = null;
+      }
+
+      const next = this.headings[idx + 1];
+      const hasChildren = !query && Boolean(next && next.level > item.level);
+      const isCollapsed = !query && this.collapsedIndexes.has(idx);
+      if (hasChildren && isCollapsed) hiddenBelowLevel = item.level;
+
+      const row = document.createElement("div");
+      row.className = "toc-item";
+      row.dataset.headingId = item.id;
+      row.style.paddingLeft = `${6 + (item.level - minLevel) * 12}px`;
+
+      if (hasChildren) {
+        const foldBtn = document.createElement("button");
+        foldBtn.className = "toc-fold-btn";
+        foldBtn.textContent = isCollapsed ? "▸" : "▾";
+        foldBtn.title = isCollapsed ? t("toc.expandSub") : t("toc.collapseSub");
+        foldBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (this.collapsedIndexes.has(idx)) {
+            this.collapsedIndexes.delete(idx);
+          } else {
+            this.collapsedIndexes.add(idx);
+          }
+          this.render(true);
+        });
+        row.appendChild(foldBtn);
+      } else {
+        const spacer = document.createElement("span");
+        spacer.className = "toc-fold-spacer";
+        row.appendChild(spacer);
+      }
+
+      const label = document.createElement("span");
+      label.className = "toc-label";
+      label.textContent = item.text;
+      label.title = item.text;
+      row.appendChild(label);
+
+      const jumpToHeading = () => {
+        this.deps.recordNavPosition();
+        if (this.deps.isWysiwygActive() && item.line) {
+          this.deps.jumpToEditorLine(item.line);
+        } else {
+          this.deps.scrollToPreviewAnchor(item.id);
+        }
+        this.setActiveItem(item.id);
+        this.deps.recordNavPosition();
+      };
+
+      row.addEventListener("click", jumpToHeading);
+      row.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.deps.contextMenu.show(e.clientX, e.clientY, [
+          {
+            label: t("ctx.tocJump"),
+            onSelect: jumpToHeading,
+          },
+          {
+            label: t("ctx.tocCopyAnchor"),
+            onSelect: () => {
+              void navigator.clipboard?.writeText(`[${item.text}](#${item.id})`);
+            },
+          },
+        ]);
+      });
+
+      this.elTocList.appendChild(row);
+      renderedCount += 1;
+    });
+
+    if (renderedCount === 0 && query) {
+      this.elTocList.innerHTML = `<div class="toc-empty">${t("toc.emptyMatch")}</div>`;
+      return;
+    }
+
+    this.updateActiveItem();
+  }
+
+  public setActiveItem(headingId: string): void {
+    this.elTocList.querySelectorAll<HTMLElement>(".toc-item").forEach((el) => {
+      el.classList.toggle("active", el.dataset.headingId === headingId);
+    });
+  }
+
+  public updateActiveItem(overrideLine?: number): void {
+    if (this.headings.length === 0 || this.elTocSidebar.classList.contains("hidden")) {
+      return;
+    }
+    if (this.deps.isWysiwygActive()) {
+      const refLine = overrideLine ?? this.deps.getCursorLine();
+      let activeId = this.headings[0]?.id ?? "";
+      for (const h of this.headings) {
+        if (h.line !== undefined && h.line <= refLine) {
+          activeId = h.id;
+        } else {
+          break;
+        }
+      }
+      if (activeId) {
+        this.setActiveItem(activeId);
+      }
+      return;
+    }
+    const paneTop = this.elPreviewPane.getBoundingClientRect().top;
+    let activeId = this.headings[0]?.id ?? "";
+    for (const h of this.headings) {
+      const escaped =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(h.id)
+          : h.id;
+      const el = this.elPreviewContent.querySelector<HTMLElement>(`[id="${escaped}"]`);
+      if (el) {
+        const top = el.getBoundingClientRect().top - paneTop;
+        if (top <= 48) {
+          activeId = h.id;
+        } else {
+          break;
+        }
+      }
+    }
+    if (activeId) {
+      this.setActiveItem(activeId);
+    }
+  }
+
+  public openImageLightbox(src: string): void {
+    this.lightboxSvgMarkup = "";
+    this.elLightboxSvgStage.innerHTML = "";
+    this.elLightboxSvgStage.classList.add("hidden");
+    this.elLightboxControls.classList.add("hidden");
+    this.elLightboxImg.src = src;
+    this.elLightboxImg.classList.remove("hidden");
+    this.elLightbox.classList.remove("hidden");
+  }
+
+  public openMermaidLightbox(svgMarkup: string): void {
+    const safeSvg = DOMPurify.sanitize(svgMarkup, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+    });
+    this.lightboxSvgMarkup = safeSvg;
+    this.lightboxScale = 1;
+    this.elLightboxImg.classList.add("hidden");
+    this.elLightboxSvgStage.innerHTML = safeSvg;
+    this.elLightboxSvgStage.classList.remove("hidden");
+    this.elLightboxControls.classList.remove("hidden");
+    const svg = this.elLightboxSvgStage.querySelector("svg") as SVGElement | null;
+    if (svg) {
+      const vb = svg.getAttribute("viewBox")?.trim().split(/[\s,]+/).map(Number);
+      const vbW = vb && vb.length === 4 && Number.isFinite(vb[2]) && vb[2] > 0 ? vb[2] : 640;
+      const maxInitial = Math.max(480, Math.round(window.innerWidth * 0.78));
+      this.lightboxBaseWidth = Math.min(maxInitial, Math.max(Math.round(vbW * 1.35), 640));
+      svg.removeAttribute("width");
+      svg.removeAttribute("height");
+      svg.style.maxWidth = "none";
+      svg.style.height = "auto";
+    }
+    this.applyLightboxSvgScale();
+    this.elLightbox.classList.remove("hidden");
+  }
+
+  private applyLightboxSvgScale(): void {
+    const svg = this.elLightboxSvgStage.querySelector("svg") as SVGElement | null;
+    if (svg) {
+      svg.style.width = `${Math.round(this.lightboxBaseWidth * this.lightboxScale)}px`;
+    }
+    const resetBtn = document.getElementById("btn-lb-zoom-reset");
+    if (resetBtn) {
+      resetBtn.textContent = `${Math.round(this.lightboxScale * 100)}%`;
+    }
+  }
+
+  public closeLightbox(): void {
+    this.elLightbox.classList.add("hidden");
+    this.elLightboxSvgStage.innerHTML = "";
+    this.lightboxSvgMarkup = "";
+  }
+
+  public bindLightboxEvents(): void {
+    this.elLightbox.addEventListener("click", (e) => {
+      if (e.target === this.elLightbox || e.target === this.elLightboxImg) {
+        this.closeLightbox();
+      }
+    });
+    this.elLightbox.addEventListener(
+      "wheel",
+      (e) => {
+        if (!this.lightboxSvgMarkup) return;
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.15 : -0.15;
+        this.lightboxScale = Math.max(0.4, Math.min(4, +(this.lightboxScale + delta).toFixed(2)));
+        this.applyLightboxSvgScale();
+      },
+      { passive: false }
+    );
+    document.getElementById("btn-lb-zoom-out")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.lightboxScale = Math.max(0.4, +(this.lightboxScale - 0.2).toFixed(2));
+      this.applyLightboxSvgScale();
+    });
+    document.getElementById("btn-lb-zoom-reset")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.lightboxScale = 1;
+      this.applyLightboxSvgScale();
+    });
+    document.getElementById("btn-lb-zoom-in")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.lightboxScale = Math.min(4, +(this.lightboxScale + 0.2).toFixed(2));
+      this.applyLightboxSvgScale();
+    });
+    document.getElementById("btn-lb-download-svg")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!this.lightboxSvgMarkup) return;
+      const blob = new Blob([this.lightboxSvgMarkup], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "mermaid-diagram.svg";
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+    document.getElementById("btn-lb-close")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.closeLightbox();
+    });
+  }
+}

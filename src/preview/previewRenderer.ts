@@ -11,7 +11,7 @@ import { COLOR_SCHEME_TOKENS, ColorScheme } from "../state/settingsStore";
 import { renderMarkdownToSafeHtml } from "./markdownEngine";
 
 const MERMAID_CACHE_MAX = 64;
-const MAX_MERMAID_CONCURRENCY = 2;
+const MAX_MERMAID_CONCURRENCY = 1;
 const mermaidCache = new Map<string, string>();
 let mermaidThemeInitialized: "default" | "dark" | null = null;
 let mermaidCounter = 0;
@@ -109,11 +109,28 @@ async function ensureMermaidTheme(theme: "light" | "dark"): Promise<typeof merma
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
+      suppressErrorRendering: true,
       theme: target,
     });
     mermaidThemeInitialized = target;
   }
   return mermaid;
+}
+
+/** Validate and open external http/https/mailto URLs safely via Tauri opener. */
+export async function openExternalUrlSafely(rawHref: string): Promise<boolean> {
+  const href = rawHref.trim();
+  if (!href) return false;
+  try {
+    const parsed = new URL(href);
+    if (!["http:", "https:", "mailto:"].includes(parsed.protocol)) {
+      return false;
+    }
+    await openUrl(parsed.href);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isRemoteOrDataUrl(src: string): boolean {
@@ -186,7 +203,7 @@ export function resolveMarkdownImageSrc(raw: string, docPath: string | null): st
   return unwrapped;
 }
 
-function rewriteDomImageSources(container: HTMLElement, docPath: string | null): void {
+export function rewriteDomImageSources(container: HTMLElement, docPath: string | null): void {
   const imgs = container.querySelectorAll("img");
   imgs.forEach((img) => {
     const raw = img.getAttribute("src");
@@ -218,6 +235,7 @@ export class PreviewRenderer {
   private container: HTMLElement;
   private callbacks: PreviewCallbacks;
   private renderToken = 0;
+  private lazyMermaidCleanups: Array<() => void> = [];
 
   constructor(container: HTMLElement, callbacks: PreviewCallbacks) {
     this.container = container;
@@ -306,9 +324,9 @@ export class PreviewRenderer {
           this.scrollToAnchor(href.slice(1));
           return;
         }
-        if (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("mailto:")) {
+        if (/^(?:https?|mailto):/i.test(href)) {
           e.preventDefault();
-          void openUrl(href);
+          void openExternalUrlSafely(href);
           return;
         }
         e.preventDefault();
@@ -338,12 +356,27 @@ export class PreviewRenderer {
     lazyMermaid = true
   ): Promise<void> {
     const token = ++this.renderToken;
+    for (const unobserve of this.lazyMermaidCleanups) {
+      unobserve();
+    }
+    this.lazyMermaidCleanups = [];
+
     const html = renderMarkdownToSafeHtml(source);
     this.container.innerHTML = html;
     rewriteDomImageSources(this.container, docPath);
     this.emitHeadings();
 
-    await renderMermaidInElement(this.container, theme, () => token === this.renderToken, lazyMermaid);
+    const cleanups = await renderMermaidInElement(
+      this.container,
+      theme,
+      () => token === this.renderToken,
+      lazyMermaid
+    );
+    if (token === this.renderToken) {
+      this.lazyMermaidCleanups = cleanups;
+    } else {
+      for (const unobserve of cleanups) unobserve();
+    }
   }
 
   private emitHeadings(): void {
@@ -425,11 +458,12 @@ async function renderMermaidInElement(
   theme: "light" | "dark",
   isCurrent: () => boolean,
   lazy = false
-): Promise<void> {
+): Promise<Array<() => void>> {
+  const cleanups: Array<() => void> = [];
   const nodes = Array.from(
     root.querySelectorAll<HTMLElement>(".lm-mermaid-container[data-mermaid]")
   );
-  if (nodes.length === 0) return;
+  if (nodes.length === 0) return cleanups;
 
   const renderNode = async (node: HTMLElement, code: string) => {
     if (!isCurrent()) return;
@@ -439,7 +473,7 @@ async function renderMermaidInElement(
   };
 
   for (const node of nodes) {
-    if (!isCurrent()) return;
+    if (!isCurrent()) return cleanups;
     const encoded = node.getAttribute("data-mermaid");
     if (!encoded) continue;
     let code = "";
@@ -450,13 +484,15 @@ async function renderMermaidInElement(
     }
 
     if (lazy) {
-      observeLazyMermaidRender(node, () => {
+      const unobserve = observeLazyMermaidRender(node, () => {
         void renderNode(node, code);
       });
+      cleanups.push(unobserve);
     } else {
       await renderNode(node, code);
     }
   }
+  return cleanups;
 }
 
 const fontDataUriCache = new Map<string, string>();

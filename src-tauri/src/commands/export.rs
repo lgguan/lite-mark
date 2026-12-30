@@ -2,11 +2,17 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
-use crate::commands::file_ops::{resolve_data_dir, unique_file_path};
+use crate::commands::file_ops::{
+    is_image_ext, percent_decode_bytes, resolve_data_dir, unique_file_path, write_atomic,
+};
+
+static EXPORT_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_EXPORT_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +71,30 @@ fn find_closing_bracket_inline(line: &str, start_after_open: usize) -> Option<us
     None
 }
 
+fn find_closing_paren_respecting_quotes(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b')' {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 fn parse_inline_md_link_dest(after_paren: &str) -> Option<(String, usize)> {
     let trimmed = after_paren.trim_start();
     let lead_ws = after_paren.len() - trimmed.len();
@@ -72,7 +102,7 @@ fn parse_inline_md_link_dest(after_paren: &str) -> Option<(String, usize)> {
         let end_angle = rest.find('>')?;
         let dest = rest[..end_angle].trim().to_string();
         let after_angle = &rest[end_angle + 1..];
-        let close_paren = after_angle.find(')')?;
+        let close_paren = find_closing_paren_respecting_quotes(after_angle)?;
         return Some((dest, lead_ws + 1 + end_angle + 1 + close_paren + 1));
     }
 
@@ -91,10 +121,51 @@ fn parse_inline_md_link_dest(after_paren: &str) -> Option<(String, usize)> {
             }
             b' ' | b'\t' if depth == 0 => {
                 let dest = trimmed[..i].to_string();
-                let close_paren = trimmed[i..].find(')')?;
+                let close_paren = find_closing_paren_respecting_quotes(&trimmed[i..])?;
                 return Some((dest, lead_ws + i + close_paren + 1));
             }
             _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Find the next `![` outside inline backtick code spans.
+fn find_image_open_outside_code(line: &str, start: usize) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = start;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let mut ticks = 0usize;
+            while i + ticks < bytes.len() && bytes[i + ticks] == b'`' {
+                ticks += 1;
+            }
+            i += ticks;
+            // Find matching closing backtick run of exact length `ticks`
+            let mut found_close = false;
+            while i < bytes.len() {
+                if bytes[i] == b'`' {
+                    let mut run = 0usize;
+                    while i + run < bytes.len() && bytes[i + run] == b'`' {
+                        run += 1;
+                    }
+                    i += run;
+                    if run == ticks {
+                        found_close = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !found_close {
+                return None;
+            }
+            continue;
+        }
+        if bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            return Some(i);
         }
         i += 1;
     }
@@ -149,8 +220,7 @@ pub fn build_portable_markdown(
 
         let mut rebuilt = String::with_capacity(line.len());
         let mut cursor = 0usize;
-        while let Some(rel_idx) = line[cursor..].find("![") {
-            let bang_idx = cursor + rel_idx;
+        while let Some(bang_idx) = find_image_open_outside_code(line, cursor) {
             rebuilt.push_str(&line[cursor..bang_idx]);
             if let Some(close_bracket) = find_closing_bracket_inline(line, bang_idx + 2) {
                 if line.as_bytes().get(close_bracket + 1) == Some(&b'(') {
@@ -237,24 +307,29 @@ pub fn build_portable_markdown(
 }
 
 #[tauri::command]
-pub fn export_markdown_portable(
+pub async fn export_markdown_portable(
     output_path: String,
     markdown: String,
     doc_path: Option<String>,
     inline_base64: bool,
 ) -> Result<ExportResult, String> {
-    let out_p = PathBuf::from(&output_path);
-    if let Some(parent) = out_p.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
-    }
-    let (content, _) = build_portable_markdown(&markdown, doc_path.as_deref(), &out_p, inline_base64)?;
-    let bytes = content.into_bytes();
-    let bytes_written = bytes.len();
-    fs::write(&out_p, &bytes).map_err(|e| format!("写入 Markdown 失败: {e}"))?;
-    Ok(ExportResult {
-        output_path,
-        bytes_written,
+    tauri::async_runtime::spawn_blocking(move || {
+        let out_p = PathBuf::from(&output_path);
+        if let Some(parent) = out_p.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        let (content, _) =
+            build_portable_markdown(&markdown, doc_path.as_deref(), &out_p, inline_base64)?;
+        let bytes = content.into_bytes();
+        let bytes_written = bytes.len();
+        write_atomic(&out_p, &bytes).map_err(|e| format!("写入 Markdown 失败: {e}"))?;
+        Ok(ExportResult {
+            output_path,
+            bytes_written,
+        })
     })
+    .await
+    .map_err(|e| format!("导出便携 Markdown 失败: {e}"))?
 }
 
 fn escape_html_text(input: &str) -> String {
@@ -283,132 +358,255 @@ fn mime_from_ext(path: &Path) -> &'static str {
     }
 }
 
-/// Resolve an image `src` attribute from preview DOM into a local filesystem path if applicable.
-fn resolve_local_image_path(raw_src: &str, doc_dir: Option<&Path>) -> Option<PathBuf> {
-    if raw_src.starts_with("data:")
-        || raw_src.starts_with("http://") && !raw_src.starts_with("http://asset.localhost/")
-        || raw_src.starts_with("https://") && !raw_src.starts_with("https://asset.localhost/")
-    {
-        return None;
+fn escape_css_style_tag(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(pos) = rest.to_ascii_lowercase().find("</style") {
+        out.push_str(&rest[..pos]);
+        out.push_str("<\\/style");
+        rest = &rest[pos + 7..];
     }
+    out.push_str(rest);
+    out
+}
 
-    if let Some(rest) = raw_src
-        .strip_prefix("https://asset.localhost/")
-        .or_else(|| raw_src.strip_prefix("http://asset.localhost/"))
-        .or_else(|| raw_src.strip_prefix("asset://localhost/"))
-    {
-        let decoded = url::form_urlencoded::parse(rest.as_bytes())
-            .map(|(k, _)| k.into_owned())
-            .collect::<String>();
-        let fallback = percent_decode(rest);
-        let candidate = if !fallback.is_empty() { fallback } else { decoded };
-        let p = PathBuf::from(candidate);
-        if p.exists() {
-            return Some(p);
-        }
+fn is_unc_network_path(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    s.starts_with(r"\\") && !s.starts_with(r"\\?\")
+        || s.starts_with("//")
+        || s.starts_with(r"\\?\UNC\")
+}
+
+fn canonical_norm_key(p: &Path) -> String {
+    crate::cli::strip_extended_path_prefix(fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn path_is_within(child_norm: &str, root_norm: &str) -> bool {
+    if root_norm.is_empty() {
+        return false;
     }
+    child_norm == root_norm
+        || (child_norm.starts_with(root_norm)
+            && child_norm.as_bytes().get(root_norm.len()) == Some(&b'\\'))
+}
 
-    if raw_src.starts_with("file:///") {
-        if let Ok(parsed) = Url::parse(raw_src) {
-            if let Ok(p) = parsed.to_file_path() {
-                if p.exists() {
-                    return Some(p);
-                }
+fn is_broad_system_or_home_dir(dir: &Path) -> bool {
+    if dir.parent().is_none() {
+        return true;
+    }
+    let norm = canonical_norm_key(dir);
+    for env_key in ["USERPROFILE", "HOME", "SystemRoot", "WINDIR"] {
+        if let Ok(val) = std::env::var(env_key) {
+            let env_norm = canonical_norm_key(Path::new(&val));
+            if path_is_within(&env_norm, &norm) {
+                return true;
             }
         }
     }
+    // Also reject shallow roots like `C:\Users`
+    dir.components().count() <= 3
+}
 
-    let decoded_rel = percent_decode(raw_src);
-    let direct = PathBuf::from(&decoded_rel);
-    if direct.is_absolute() && direct.exists() {
-        return Some(direct);
+fn validate_export_image_candidate(candidate: PathBuf, doc_dir: Option<&Path>) -> Option<PathBuf> {
+    if is_unc_network_path(&candidate) || !candidate.is_file() || !is_image_ext(&candidate) {
+        return None;
+    }
+    let meta = fs::metadata(&candidate).ok()?;
+    if meta.len() > MAX_EXPORT_IMAGE_BYTES {
+        return None;
+    }
+
+    let canon_child = canonical_norm_key(&candidate);
+    let data_dir_norm = canonical_norm_key(&resolve_data_dir());
+    if path_is_within(&canon_child, &data_dir_norm) {
+        return Some(candidate);
     }
 
     if let Some(dir) = doc_dir {
-        let joined = dir.join(&decoded_rel);
-        if joined.exists() {
-            return Some(joined);
+        let doc_dir_norm = canonical_norm_key(dir);
+        if path_is_within(&canon_child, &doc_dir_norm) {
+            return Some(candidate);
+        }
+        // Allow standard repo layouts like `docs/guide.md` referencing `../images/arch.png`,
+        // but never climb into USERPROFILE / drive roots.
+        if let Some(parent) = dir.parent() {
+            if !is_broad_system_or_home_dir(parent) {
+                let parent_norm = canonical_norm_key(parent);
+                if path_is_within(&canon_child, &parent_norm) {
+                    return Some(candidate);
+                }
+            }
         }
     }
 
     None
 }
 
-fn percent_decode(input: &str) -> String {
-    url::Url::parse(&format!("http://local/{input}"))
-        .ok()
-        .map(|u| {
-            let p = u.path().trim_start_matches('/');
-            percent_decode_bytes(p)
-        })
-        .unwrap_or_else(|| input.to_string())
+fn strip_url_query_fragment(s: &str) -> &str {
+    let end = s
+        .find(['?', '#'])
+        .unwrap_or(s.len());
+    &s[..end]
 }
 
-fn percent_decode_bytes(s: &str) -> String {
-    let mut bytes = Vec::with_capacity(s.len());
-    let raw = s.as_bytes();
-    let mut i = 0;
-    while i < raw.len() {
-        if raw[i] == b'%' && i + 2 < raw.len() {
-            if let (Some(h), Some(l)) = (hex_val(raw[i + 1]), hex_val(raw[i + 2])) {
-                bytes.push((h << 4) | l);
-                i += 3;
-                continue;
+fn decode_basic_html_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+/// Resolve an image `src` attribute from preview DOM or Markdown into a validated local image file.
+fn resolve_local_image_path(raw_src: &str, doc_dir: Option<&Path>) -> Option<PathBuf> {
+    let trimmed = raw_src.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("data:")
+        || lower.starts_with("blob:")
+        || (lower.starts_with("http://") && !lower.starts_with("http://asset.localhost/"))
+        || (lower.starts_with("https://") && !lower.starts_with("https://asset.localhost/"))
+    {
+        return None;
+    }
+
+    if let Some(rest) = trimmed
+        .strip_prefix("https://asset.localhost/")
+        .or_else(|| trimmed.strip_prefix("http://asset.localhost/"))
+        .or_else(|| trimmed.strip_prefix("asset://localhost/"))
+        .or_else(|| {
+            if lower.starts_with("https://asset.localhost/") {
+                Some(&trimmed["https://asset.localhost/".len()..])
+            } else if lower.starts_with("http://asset.localhost/") {
+                Some(&trimmed["http://asset.localhost/".len()..])
+            } else if lower.starts_with("asset://localhost/") {
+                Some(&trimmed["asset://localhost/".len()..])
+            } else {
+                None
+            }
+        })
+    {
+        let decoded = percent_decode_bytes(strip_url_query_fragment(rest));
+        if !decoded.is_empty() {
+            if let Some(valid) = validate_export_image_candidate(PathBuf::from(&decoded), doc_dir) {
+                return Some(valid);
             }
         }
-        bytes.push(raw[i]);
-        i += 1;
+        return None;
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+
+    if lower.starts_with("file://") {
+        if let Ok(parsed) = Url::parse(trimmed) {
+            if matches!(parsed.host_str(), None | Some("") | Some("localhost")) {
+                if let Ok(p) = parsed.to_file_path() {
+                    if let Some(valid) = validate_export_image_candidate(p, doc_dir) {
+                        return Some(valid);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    // Preserve `../` and `#` characters via direct percent decoding instead of Url::parse.
+    let decoded_rel = percent_decode_bytes(trimmed);
+    let candidates: [&str; 2] = [decoded_rel.as_str(), strip_url_query_fragment(&decoded_rel)];
+
+    for cand in candidates {
+        if cand.is_empty() {
+            continue;
+        }
+        let direct = PathBuf::from(cand);
+        if direct.is_absolute() {
+            if let Some(valid) = validate_export_image_candidate(direct, doc_dir) {
+                return Some(valid);
+            }
+        } else if let Some(dir) = doc_dir {
+            let joined = crate::cli::normalize_lexical(&dir.join(cand));
+            if let Some(valid) = validate_export_image_candidate(joined, doc_dir) {
+                return Some(valid);
+            }
+        }
+    }
+
+    None
 }
 
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-/// Inline local `<img src="...">` paths as Base64 data URIs or file:// URLs.
+/// Inline local `<img ... src="...">` paths as Base64 data URIs or file:// URLs (never touches code blocks).
 pub fn rewrite_html_images(html: &str, doc_path: Option<&str>, inline: bool) -> String {
     let doc_dir = doc_path.and_then(|p| Path::new(p).parent());
     let mut out = String::with_capacity(html.len());
-    let mut rest = html;
+    let bytes = html.as_bytes();
+    let mut pos = 0usize;
 
-    while let Some(idx) = rest.find("src=\"") {
-        let (before, after_key) = rest.split_at(idx + 5);
-        out.push_str(before);
-        if let Some(end_quote) = after_key.find('"') {
-            let src_val = &after_key[..end_quote];
-            let replacement = if let Some(local_path) = resolve_local_image_path(src_val, doc_dir) {
-                if inline {
-                    if let Ok(bytes) = fs::read(&local_path) {
-                        let mime = mime_from_ext(&local_path);
-                        let b64 = STANDARD.encode(bytes);
-                        format!("data:{mime};base64,{b64}")
-                    } else {
-                        src_val.to_string()
-                    }
-                } else {
-                    Url::from_file_path(&local_path)
-                        .map(|u| u.to_string())
-                        .unwrap_or_else(|_| src_val.to_string())
-                }
-            } else {
-                src_val.to_string()
-            };
-            out.push_str(&replacement);
-            out.push('"');
-            rest = &after_key[end_quote + 1..];
-        } else {
-            out.push_str(after_key);
-            rest = "";
+    while pos < bytes.len() {
+        let Some(rel_lt) = html[pos..].find('<') else {
+            out.push_str(&html[pos..]);
             break;
+        };
+        let lt = pos + rel_lt;
+        out.push_str(&html[pos..lt]);
+
+        let after_lt = &html[lt + 1..];
+        let is_img_tag = after_lt.len() >= 4
+            && after_lt[..3].eq_ignore_ascii_case("img")
+            && matches!(after_lt.as_bytes()[3], b' ' | b'\t' | b'\r' | b'\n' | b'/');
+
+        if !is_img_tag {
+            out.push('<');
+            pos = lt + 1;
+            continue;
         }
+
+        let Some(rel_gt) = html[lt..].find('>') else {
+            out.push_str(&html[lt..]);
+            break;
+        };
+        let tag_end = lt + rel_gt + 1;
+        let tag_slice = &html[lt..tag_end];
+
+        // Rewrite `src="..."` attribute inside this `<img ...>` tag only.
+        if let Some(src_pos) = tag_slice.find("src=\"") {
+            let val_start = src_pos + 5;
+            if let Some(rel_end_q) = tag_slice[val_start..].find('"') {
+                let raw_attr = &tag_slice[val_start..val_start + rel_end_q];
+                let decoded_attr = decode_basic_html_entities(raw_attr);
+                let replacement =
+                    if let Some(local_path) = resolve_local_image_path(&decoded_attr, doc_dir) {
+                        if inline {
+                            if let Ok(img_bytes) = fs::read(&local_path) {
+                                let mime = mime_from_ext(&local_path);
+                                let b64 = STANDARD.encode(img_bytes);
+                                format!("data:{mime};base64,{b64}")
+                            } else {
+                                raw_attr.to_string()
+                            }
+                        } else {
+                            Url::from_file_path(&local_path)
+                                .map(|u| escape_html_text(u.as_str()))
+                                .unwrap_or_else(|_| raw_attr.to_string())
+                        }
+                    } else {
+                        raw_attr.to_string()
+                    };
+                out.push_str(&tag_slice[..val_start]);
+                out.push_str(&replacement);
+                out.push_str(&tag_slice[val_start + rel_end_q..]);
+                pos = tag_end;
+                continue;
+            }
+        }
+
+        out.push_str(tag_slice);
+        pos = tag_end;
     }
-    out.push_str(rest);
+
     out
 }
 
@@ -521,11 +719,18 @@ html[data-theme="light"], html[data-theme="light"] body { background: #ffffff !i
         (Some(light_css), Some(dark_css)) => {
             let light_media = if theme_attr == "dark" { "not all" } else { "all" };
             let dark_media = if theme_attr == "dark" { "all" } else { "not all" };
+            let safe_light = escape_css_style_tag(light_css);
+            let safe_dark = escape_css_style_tag(dark_css);
             format!(
-                "<style id=\"lm-theme-light\" media=\"{light_media}\">\n{light_css}\n</style>\n<style id=\"lm-theme-dark\" media=\"{dark_media}\">\n{dark_css}\n</style>"
+                "<style id=\"lm-theme-light\" media=\"{light_media}\">\n{safe_light}\n</style>\n<style id=\"lm-theme-dark\" media=\"{dark_media}\">\n{safe_dark}\n</style>"
             )
         }
         _ => String::new(),
+    };
+    let csp_meta = if force_inline_images {
+        r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; script-src 'unsafe-inline';" />"#
+    } else {
+        ""
     };
 
     format!(
@@ -534,6 +739,7 @@ html[data-theme="light"], html[data-theme="light"] body { background: #ffffff !i
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+{csp_meta}
 <title>{title}</title>
 {theme_styles_html}
 <style>
@@ -651,7 +857,7 @@ document.addEventListener("click", function (e) {{
 </body>
 </html>"##,
         title = escape_html_text(&payload.title),
-        styles = payload.styles_css,
+        styles = escape_css_style_tag(&payload.styles_css),
         bg = bg,
         fg = fg,
         body = body,
@@ -665,14 +871,22 @@ pub async fn export_html(
     output_path: String,
     payload: ExportPayload,
 ) -> Result<ExportResult, String> {
-    let html = build_standalone_html(&payload, false);
-    let bytes = html.into_bytes();
-    let len = bytes.len();
-    fs::write(&output_path, bytes).map_err(|e| format!("写入 HTML 失败: {e}"))?;
-    Ok(ExportResult {
-        output_path,
-        bytes_written: len,
+    tauri::async_runtime::spawn_blocking(move || {
+        let out_p = PathBuf::from(&output_path);
+        if let Some(parent) = out_p.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        let html = build_standalone_html(&payload, false);
+        let bytes = html.into_bytes();
+        let len = bytes.len();
+        write_atomic(&out_p, &bytes).map_err(|e| format!("写入 HTML 失败: {e}"))?;
+        Ok(ExportResult {
+            output_path,
+            bytes_written: len,
+        })
     })
+    .await
+    .map_err(|e| format!("导出 HTML 失败: {e}"))?
 }
 
 struct ExportCleanup {
@@ -694,7 +908,8 @@ fn create_temp_export_file(html: &str) -> Result<PathBuf, String> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let path = resolve_data_dir().join(format!("export_render_{ts}.html"));
+    let seq = EXPORT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = resolve_data_dir().join(format!("export_render_{ts}_{seq}.html"));
     fs::write(&path, html.as_bytes()).map_err(|e| format!("创建导出临时文件失败: {e}"))?;
     Ok(path)
 }
@@ -708,7 +923,8 @@ async fn open_hidden_export_window(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let label = format!("export-{ts}");
+    let seq = EXPORT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let label = format!("export-{ts}-{seq}");
     let url = Url::from_file_path(html_file).map_err(|_| "生成临时文件 URL 失败".to_string())?;
 
     let (load_tx, load_rx) = tokio::sync::oneshot::channel::<()>();
@@ -732,7 +948,16 @@ async fn open_hidden_export_window(
         .build()
         .map_err(|e| format!("初始化导出 WebView 失败: {e}"))?;
 
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(15), load_rx).await;
+    tokio::time::timeout(std::time::Duration::from_secs(15), load_rx)
+        .await
+        .map_err(|_| {
+            let _ = win.destroy();
+            "导出页面加载超时".to_string()
+        })?
+        .map_err(|_| {
+            let _ = win.destroy();
+            "导出页面加载中断".to_string()
+        })?;
     tokio::time::sleep(std::time::Duration::from_millis(180)).await;
     Ok(win)
 }
@@ -972,6 +1197,17 @@ pub async fn export_png(
         .unwrap_or(1200.0)
         .ceil()
         .max(200.0);
+    let safe_scale = if scale.is_finite() {
+        scale.clamp(1.0, 3.0)
+    } else {
+        2.0
+    };
+    let effective_scale = if content_height * safe_scale > 16384.0 {
+        (16384.0 / content_height).clamp(0.5, safe_scale)
+    } else {
+        safe_scale
+    };
+    let capped_height = content_height.min(16384.0 / effective_scale);
 
     // Step 2: Capture full-page PNG beyond viewport using explicit clip
     let capture_params = serde_json::json!({
@@ -982,8 +1218,8 @@ pub async fn export_png(
             "x": 0,
             "y": 0,
             "width": width,
-            "height": content_height,
-            "scale": scale
+            "height": capped_height,
+            "scale": effective_scale
         }
     })
     .to_string();
@@ -1045,7 +1281,11 @@ pub async fn export_png(
         .decode(b64)
         .map_err(|e| format!("解码 PNG Base64 失败: {e}"))?;
     let bytes_written = png_bytes.len();
-    fs::write(&output_path, png_bytes).map_err(|e| format!("保存 PNG 失败: {e}"))?;
+    let out_p = PathBuf::from(&output_path);
+    if let Some(parent) = out_p.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    write_atomic(&out_p, &png_bytes).map_err(|e| format!("保存 PNG 失败: {e}"))?;
 
     Ok(ExportResult {
         output_path,
@@ -1104,7 +1344,7 @@ mod tests {
         fs::write(&spaced, b"\x89PNG\r\n\x1a\n").unwrap();
         let encoded = spaced.to_string_lossy().replace('\\', "/").replace(' ', "%20").replace(':', "%3A");
         let asset_html = format!(r#"<p><img src="http://asset.localhost/{encoded}"></p>"#);
-        let rewritten = rewrite_html_images(&asset_html, None, true);
+        let rewritten = rewrite_html_images(&asset_html, Some(&doc.to_string_lossy()), true);
         assert!(rewritten.contains("data:image/png;base64,"));
 
         let md_src = format!(
@@ -1140,5 +1380,59 @@ mod tests {
         assert!(bundle_dir.join("assets").join("dot.png").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn secures_export_against_non_images_code_blocks_and_fixes_parent_relative_paths() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let repo = std::env::temp_dir().join(format!("litemark_export_sec_{unique}"));
+        let docs = repo.join("docs");
+        let images = repo.join("images");
+        fs::create_dir_all(&docs).unwrap();
+        fs::create_dir_all(&images).unwrap();
+        fs::create_dir_all(docs.join("assets")).unwrap();
+        fs::write(images.join("arch.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        fs::write(docs.join("secret.txt"), b"TOP_SECRET_TOKEN").unwrap();
+        let doc = docs.join("guide.md");
+
+        // 1. Parent-relative `../images/arch.png` must inline; non-image `secret.txt` and code blocks must NOT.
+        let body = r#"<p><img src="../images/arch.png" alt="arch"></p><p><img src="secret.txt" alt="leak"></p><pre><code>&lt;img src="../images/arch.png"&gt;</code></pre>"#;
+        let rewritten = rewrite_html_images(body, Some(&doc.to_string_lossy()), true);
+        assert!(rewritten.contains(r#"<p><img src="data:image/png;base64,"#));
+        assert!(rewritten.contains(r#"<img src="secret.txt""#));
+        assert!(!rewritten.contains("VE9QX1NFQ1JFVF9UT0tFTg"));
+        assert!(rewritten.contains(r#"&lt;img src="../images/arch.png"&gt;"#));
+
+        // 2. Empty `![]()` and directory `![](assets)` must not crash folder-mode portable export,
+        //    and inline code backticks must not be rewritten.
+        let md = "![empty]()\n![dir](assets)\n![ok](../images/arch.png)\nInline `![code](../images/arch.png)`\n";
+        let out_md = repo.join("out").join("bundle.md");
+        let (portable, count) =
+            build_portable_markdown(md, Some(&doc.to_string_lossy()), &out_md, false).unwrap();
+        assert_eq!(count, 1);
+        assert!(portable.contains("![ok](./assets/arch.png)"));
+        assert!(portable.contains("`![code](../images/arch.png)`"));
+
+        // 3. Hidden PDF/PNG HTML (`force_inline_images = true`) injects strict CSP and neutralizes `</style>`.
+        let payload = ExportPayload {
+            title: "CSP".into(),
+            body_html: "<p>Hi</p>".into(),
+            styles_css: "body{} </style><script>alert(1)</script>".into(),
+            theme: "light".into(),
+            doc_path: Some(doc.to_string_lossy().into_owned()),
+            inline_images: true,
+            lang: None,
+            include_toc: Some(false),
+            light_styles_css: None,
+            dark_styles_css: None,
+        };
+        let html = build_standalone_html(&payload, true);
+        assert!(html.contains("Content-Security-Policy"));
+        assert!(!html.contains("</style><script>alert(1)"));
+
+        let _ = fs::remove_dir_all(&repo);
     }
 }

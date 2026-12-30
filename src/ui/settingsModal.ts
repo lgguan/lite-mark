@@ -30,10 +30,6 @@ export class SettingsModalController {
     this.bindEvents();
   }
 
-  public isRecordingShortcut(): boolean {
-    return this.recordingShortcutId !== null;
-  }
-
   public handleShortcutKeydown(e: KeyboardEvent): boolean {
     if (!this.recordingShortcutId) return false;
     e.preventDefault();
@@ -114,7 +110,7 @@ export class SettingsModalController {
 
     for (const meta of SHORTCUT_ACTIONS) {
       const labelText = t(meta.labelKey);
-      const currentKey = settings.shortcuts[meta.id] || meta.defaultKey;
+      const currentKey = settings.shortcuts[meta.id] ?? meta.defaultKey;
       if (
         q &&
         !labelText.toLowerCase().includes(q) &&
@@ -134,7 +130,7 @@ export class SettingsModalController {
       const btn = document.createElement("button");
       const isRec = this.recordingShortcutId === meta.id;
       btn.className = `shortcut-key-btn${isRec ? " recording" : ""}`;
-      btn.textContent = isRec ? t("settings.pressKey") : currentKey;
+      btn.textContent = isRec ? t("settings.pressKey") : currentKey || "—";
       btn.addEventListener("click", () => {
         this.recordingShortcutId = isRec ? null : meta.id;
         this.renderShortcuts();

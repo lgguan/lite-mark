@@ -190,8 +190,20 @@ export function openSublimeSearch(view: EditorView, withReplace: boolean): void 
 
 function findNextWithoutWrap(view: EditorView, query: SearchQuery): boolean {
   if (!query.valid || !query.search) return false;
-  const cursor = query.getCursor(view.state, view.state.selection.main.to);
-  const next = cursor.next();
+  const sel = view.state.selection.main;
+  const docLen = view.state.doc.length;
+  let start = sel.to;
+  const cursor = query.getCursor(view.state, start);
+  let next = cursor.next();
+  // Avoid stalling on zero-width regex matches (`^`, `$`, `a*`) at the current cursor.
+  if (!next.done && next.value.from === sel.from && next.value.to === sel.to) {
+    if (sel.to < docLen) {
+      start = sel.to + 1;
+      next = query.getCursor(view.state, start).next();
+    } else {
+      return false;
+    }
+  }
   if (next.done) return false;
   view.dispatch({
     selection: EditorSelection.range(next.value.from, next.value.to),
@@ -203,13 +215,16 @@ function findNextWithoutWrap(view: EditorView, query: SearchQuery): boolean {
 
 function findPrevWithoutWrap(view: EditorView, query: SearchQuery): boolean {
   if (!query.valid || !query.search) return false;
-  const limit = view.state.selection.main.from;
+  const sel = view.state.selection.main;
+  const limit = sel.from;
   const cursor = query.getCursor(view.state, 0, limit);
   let last: { from: number; to: number } | null = null;
   let next = cursor.next();
   while (!next.done) {
-    if (next.value.to <= limit) {
-      last = next.value;
+    const m = next.value;
+    const isSame = m.from === sel.from && m.to === sel.to;
+    if (!isSame && (m.to < limit || (m.to === limit && m.from < sel.from))) {
+      last = m;
     }
     next = cursor.next();
   }
@@ -525,14 +540,17 @@ export function createSublimeSearchPanel(view: EditorView): Panel {
   ];
 
   const buildQuery = (): SearchQuery => {
-    const scope = flagInSelection ? selectionScope : null;
+    const activeInSel = flagInSelection && selectionScope !== null;
     return new SearchQuery({
       search: findInput.value,
       caseSensitive: flagCase,
       regexp: flagRegexp,
       wholeWord: flagWord,
       replace: replaceInput.value,
-      test: scope ? (_m, _s, from, to) => from >= scope.from && to <= scope.to : undefined,
+      test: activeInSel
+        ? (_m, _s, from, to) =>
+            selectionScope !== null && from >= selectionScope.from && to <= selectionScope.to
+        : undefined,
     });
   };
 
@@ -627,6 +645,20 @@ export function createSublimeSearchPanel(view: EditorView): Panel {
     commitQuery();
     if (flagPreserveCase && !flagRegexp) {
       runPreserveCaseReplaceNext(view, query, flagWrap);
+    } else if (!flagWrap) {
+      const sel = view.state.selection.main;
+      const cur = query.getCursor(view.state, sel.from).next();
+      if (!cur.done && cur.value.from === sel.from && cur.value.to === sel.to) {
+        const replacement = unescapeReplaceText(query.replace);
+        view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: replacement },
+          selection: EditorSelection.cursor(sel.from + replacement.length),
+          userEvent: "input.replace",
+        });
+        findNextWithoutWrap(view, query);
+      } else {
+        findNextWithoutWrap(view, query);
+      }
     } else {
       replaceNext(view);
     }
@@ -838,12 +870,13 @@ export function createSublimeSearchPanel(view: EditorView): Panel {
     top: false,
     update(update) {
       let queryChanged = false;
+      let scopeMapped = false;
       for (const tr of update.transactions) {
         if (tr.docChanged && selectionScope) {
-          selectionScope = {
-            from: tr.changes.mapPos(selectionScope.from, 1),
-            to: tr.changes.mapPos(selectionScope.to, -1),
-          };
+          const nextFrom = tr.changes.mapPos(selectionScope.from, -1);
+          const nextTo = tr.changes.mapPos(selectionScope.to, 1);
+          selectionScope = { from: nextFrom, to: Math.max(nextFrom, nextTo) };
+          scopeMapped = true;
         }
         for (const eff of tr.effects) {
           if (eff.is(setSearchQuery)) {
@@ -860,6 +893,15 @@ export function createSublimeSearchPanel(view: EditorView): Panel {
             syncReplaceVisibility();
           }
         }
+      }
+      if (scopeMapped && flagInSelection && !queryChanged) {
+        const refreshed = buildQuery();
+        query = refreshed;
+        queueMicrotask(() => {
+          if (dom.isConnected) {
+            view.dispatch({ effects: setSearchQuery.of(refreshed) });
+          }
+        });
       }
       if (update.startState.readOnly !== update.state.readOnly) {
         syncReplaceVisibility();

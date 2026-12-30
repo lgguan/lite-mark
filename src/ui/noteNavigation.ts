@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { confirm, message } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { EditorManager } from "../editor/editorManager";
 import {
@@ -12,8 +11,12 @@ import {
 } from "../editor/noteLinks";
 import { t } from "../i18n";
 import { extractTocHeadings } from "../preview/markdownEngine";
-import { PreviewRenderer, TocHeadingItem } from "../preview/previewRenderer";
-import { TabDoc, TabStore, extractFileName } from "../state/tabStore";
+import {
+  PreviewRenderer,
+  TocHeadingItem,
+  openExternalUrlSafely,
+} from "../preview/previewRenderer";
+import { TabDoc, TabStore, extractFileName, normalizePathKey } from "../state/tabStore";
 import { WorkspaceEntry } from "./workspaceSidebar";
 
 export interface NavLocation {
@@ -113,6 +116,8 @@ export interface NoteNavigationDeps {
   refreshWorkspacePath: (path: string) => void;
   scheduleDraftSave: (tab: TabDoc) => void;
   onTabsDirtyChanged: () => void;
+  getCompareEditor?: () => { mountedTabId: string | null; editor: EditorManager };
+  flushActiveTableCell?: () => void;
 }
 
 const BACKLINKS_COLLAPSED_KEY = "litemark:backlinksCollapsed";
@@ -246,7 +251,7 @@ export class NoteNavigationController {
     const out: string[] = [];
     const pushPath = (p: string | null | undefined) => {
       if (!p) return;
-      const key = p.replace(/\\/g, "/").toLowerCase();
+      const key = normalizePathKey(p);
       if (seen.has(key)) return;
       seen.add(key);
       out.push(p);
@@ -356,13 +361,18 @@ export class NoteNavigationController {
   public async handleOpenLink(rawHref: string): Promise<void> {
     const href = rawHref.trim();
     if (!href) return;
-    if (href.startsWith("http://") || href.startsWith("https://") || href.startsWith("mailto:")) {
-      await openUrl(href);
+    if (/^(?:https?|mailto):/i.test(href)) {
+      await openExternalUrlSafely(href);
       return;
     }
-    if (/^file:\/\//i.test(href)) {
-      const stripped = href.replace(/^file:\/+/i, "");
-      const { pathPart, anchor } = splitLinkTargetAndAnchor(stripped);
+    if (/^file:/i.test(href)) {
+      // Only allow local drive file:///C:/... URLs; reject UNC / remote hosts (`file://host/...`)
+      // to prevent outbound Windows SMB/NTLMv2 credential leaks and never fall back to openUrl.
+      const localMatch = href.match(/^file:\/\/\/([a-zA-Z]:[\\/][\s\S]*)$/);
+      if (!localMatch) {
+        return;
+      }
+      const { pathPart, anchor } = splitLinkTargetAndAnchor(localMatch[1]);
       let decodedPath = pathPart;
       try {
         decodedPath = decodeURIComponent(pathPart);
@@ -370,11 +380,12 @@ export class NoteNavigationController {
         // Keep raw
       }
       const winPath = decodedPath.replace(/\//g, "\\");
+      if (/^\\\\/.test(winPath)) return;
       if (/\.(md|markdown|mdown|txt)$/i.test(winPath)) {
         this.recordCurrentPosition();
         await this.openNoteFileAndAnchor(winPath, anchor);
       } else {
-        await invoke("reveal_in_explorer", { path: winPath }).catch(() => openUrl(href));
+        await invoke("reveal_in_explorer", { path: winPath }).catch(() => {});
       }
       return;
     }
@@ -458,6 +469,19 @@ export class NoteNavigationController {
     caseSensitive: boolean
   ): Promise<{ filesModified: number; replacements: number }> {
     if (!query) return { filesModified: 0, replacements: 0 };
+
+    const wsDir = this.deps.getWorkspaceDir();
+    const confirmMsg = wsDir
+      ? t("palette.replaceConfirmWs", { query, replacement })
+      : t("palette.replaceConfirmTabs", { query, replacement });
+    const confirmed = await confirm(confirmMsg, {
+      title: "LiteMark",
+      kind: "warning",
+    });
+    if (!confirmed) return { filesModified: 0, replacements: 0 };
+
+    this.deps.flushActiveTableCell?.();
+
     const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const regex = new RegExp(escaped, caseSensitive ? "g" : "gi");
 
@@ -466,9 +490,15 @@ export class NoteNavigationController {
     const skipPaths: string[] = [];
     let anyDirtyChanged = false;
     const mountedTabId = this.deps.getMountedTabId();
+    const compareInfo = this.deps.getCompareEditor?.();
+    const wsNormPrefix = wsDir ? `${normalizePathKey(wsDir).replace(/\/+$/, "")}/` : null;
 
     for (const tab of this.deps.store.tabs) {
       if (tab.filePath) skipPaths.push(tab.filePath);
+      if (tab.readOnly) continue;
+      if (wsNormPrefix && tab.filePath && !normalizePathKey(tab.filePath).startsWith(wsNormPrefix)) {
+        continue;
+      }
       const text = this.deps.getTabText(tab);
       const changes: Array<{ from: number; to: number; insert: string }> = [];
       regex.lastIndex = 0;
@@ -484,6 +514,8 @@ export class NoteNavigationController {
 
       if (tab.id === mountedTabId) {
         this.deps.getEditor().view.dispatch({ changes, userEvent: "input" });
+      } else if (compareInfo && tab.id === compareInfo.mountedTabId) {
+        compareInfo.editor.view.dispatch({ changes, userEvent: "input" });
       } else {
         const nextState = tab.editorState.update({ changes }).state;
         tab.editorState = nextState;
@@ -501,7 +533,6 @@ export class NoteNavigationController {
       this.deps.onTabsDirtyChanged();
     }
 
-    const wsDir = this.deps.getWorkspaceDir();
     if (wsDir) {
       try {
         const diskRes = await invoke<{

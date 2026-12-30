@@ -800,15 +800,6 @@ html[data-theme="dark"] .icon-btn.active {
   flex-shrink: 0;
 }
 
-.compare-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .compare-select {
   flex: 1;
   min-width: 120px;
@@ -1275,7 +1266,15 @@ html[data-theme="dark"] .icon-btn.active {
   font-size: 12px;
   font-weight: 600;
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.zoom-toast:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 #editor-pane.is-readonly .cm-lp-table-toolbar,
@@ -2134,10 +2133,6 @@ html[data-theme="dark"] .icon-btn.active {
 .cm-lp-widget:hover .cm-lp-card {
   border-color: var(--border);
 }
-.cm-lp-table-block {
-  overflow-x: auto;
-}
-.cm-lp-table-block table,
 .cm-lp-table-scroll table {
   display: table !important;
   width: 100% !important;

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { message } from "@tauri-apps/plugin-dialog";
 import { t } from "../i18n";
-import { extractFileName } from "../state/tabStore";
+import { extractFileName, normalizePathKey } from "../state/tabStore";
 import { ContextMenuController, ContextMenuEntry } from "./contextMenu";
 
 export interface WorkspaceEntry {
@@ -90,16 +90,21 @@ export class WorkspaceSidebarController {
 
   public refreshForPath(filePath: string): void {
     if (!this.dir) return;
-    const normRoot = this.dir.replace(/\\/g, "/").toLowerCase();
-    const normFile = filePath.replace(/\\/g, "/");
-    if (!normFile.toLowerCase().startsWith(normRoot)) return;
+    const normRoot = normalizePathKey(this.dir).replace(/\/+$/, "");
+    const normFile = normalizePathKey(filePath);
+    if (normFile !== normRoot && !normFile.startsWith(`${normRoot}/`)) return;
     const lastSlash = Math.max(filePath.lastIndexOf("\\"), filePath.lastIndexOf("/"));
     const parent = lastSlash > 0 ? filePath.slice(0, lastSlash) : this.dir;
+    const normParent = normalizePathKey(parent);
+    const matchKey =
+      Array.from(this.expandedDirs).find((d) => normalizePathKey(d) === normParent) ??
+      (normParent === normRoot ? this.dir : null);
     this.dirCache.delete(parent);
-    if (this.expandedDirs.has(parent) || parent.toLowerCase() === this.dir.toLowerCase()) {
-      void invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath: parent })
+    if (matchKey) {
+      this.dirCache.delete(matchKey);
+      void invoke<WorkspaceEntry[]>("list_workspace_entries", { dirPath: matchKey })
         .then((entries) => {
-          this.dirCache.set(parent, entries);
+          this.dirCache.set(matchKey, entries);
           this.render();
         })
         .catch(() => {});
@@ -107,20 +112,30 @@ export class WorkspaceSidebarController {
   }
 
   public handleDirRemoved(dirPath: string): void {
-    this.expandedDirs.delete(dirPath);
-    this.dirCache.delete(dirPath);
+    const normTarget = normalizePathKey(dirPath).replace(/\/+$/, "");
+    for (const d of Array.from(this.expandedDirs)) {
+      const nd = normalizePathKey(d);
+      if (nd === normTarget || nd.startsWith(`${normTarget}/`)) {
+        this.expandedDirs.delete(d);
+      }
+    }
+    for (const k of Array.from(this.dirCache.keys())) {
+      const nk = normalizePathKey(k);
+      if (nk === normTarget || nk.startsWith(`${normTarget}/`)) {
+        this.dirCache.delete(k);
+      }
+    }
   }
 
   public handleEntriesChanged(changedDir: string): void {
     if (!this.dir) return;
-    const normChanged = changedDir.replace(/\\/g, "/").toLowerCase();
-    const normRoot = this.dir.replace(/\\/g, "/").toLowerCase();
+    const normChanged = normalizePathKey(changedDir).replace(/\/+$/, "");
+    const normRoot = normalizePathKey(this.dir).replace(/\/+$/, "");
     if (normChanged !== normRoot && !normChanged.startsWith(`${normRoot}/`)) return;
 
     const matchKey =
-      Array.from(this.expandedDirs).find(
-        (d) => d.replace(/\\/g, "/").toLowerCase() === normChanged
-      ) ?? (normChanged === normRoot ? this.dir : null);
+      Array.from(this.expandedDirs).find((d) => normalizePathKey(d).replace(/\/+$/, "") === normChanged) ??
+      (normChanged === normRoot ? this.dir : null);
 
     this.dirCache.delete(changedDir);
     if (matchKey) {
@@ -137,12 +152,21 @@ export class WorkspaceSidebarController {
   public getRelativePath(targetPath: string): string {
     if (!this.dir) return targetPath;
     const rootClean = this.dir.replace(/[\\/]+$/, "");
-    const normRoot = rootClean.replace(/\\/g, "/").toLowerCase();
+    const normRoot = normalizePathKey(rootClean);
     const normTarget = targetPath.replace(/\\/g, "/");
     if (normTarget.toLowerCase().startsWith(`${normRoot}/`)) {
       return normTarget.slice(normRoot.length + 1);
     }
     return targetPath;
+  }
+
+  public updateActiveHighlight(): void {
+    const activeRaw = this.deps.getActiveFilePath();
+    const activeKey = activeRaw ? normalizePathKey(activeRaw) : null;
+    this.elTree.querySelectorAll<HTMLElement>(".ws-entry[data-file-path]").forEach((row) => {
+      const rowPath = row.dataset.filePath;
+      row.classList.toggle("active", Boolean(activeKey && rowPath && normalizePathKey(rowPath) === activeKey));
+    });
   }
 
   public async startCreate(parentDir: string, kind: "file" | "folder"): Promise<void> {
@@ -165,8 +189,7 @@ export class WorkspaceSidebarController {
     e.preventDefault();
     e.stopPropagation();
     const isRoot =
-      this.dir !== null &&
-      dirPath.replace(/\\/g, "/").toLowerCase() === this.dir.replace(/\\/g, "/").toLowerCase();
+      this.dir !== null && normalizePathKey(dirPath) === normalizePathKey(this.dir);
 
     const entries: ContextMenuEntry[] = [
       {
@@ -383,9 +406,22 @@ export class WorkspaceSidebarController {
       window.setTimeout(() => input.focus(), 0);
     };
 
-    const activePath = this.deps.getActiveFilePath()?.toLowerCase() ?? null;
+    const activeRaw = this.deps.getActiveFilePath();
+    const activePath = activeRaw ? normalizePathKey(activeRaw) : null;
     const filter = this.filterQuery.trim().toLowerCase();
     let renderedCount = 0;
+
+    const hasRecursiveFilterMatch = (dirPath: string): boolean => {
+      if (!filter) return true;
+      const entries = this.dirCache.get(dirPath) ?? [];
+      for (const s of entries) {
+        if (s.name.toLowerCase().includes(filter)) return true;
+        if (s.isDir && this.expandedDirs.has(s.path) && hasRecursiveFilterMatch(s.path)) {
+          return true;
+        }
+      }
+      return false;
+    };
 
     const appendEntries = (dirPath: string, depth: number) => {
       appendPendingInput(dirPath, depth);
@@ -393,11 +429,10 @@ export class WorkspaceSidebarController {
       for (const entry of entries) {
         if (entry.isDir) {
           const expanded = this.expandedDirs.has(entry.path);
-          const subEntries = this.dirCache.get(entry.path) ?? [];
           const hasFilterMatch =
             !filter ||
             entry.name.toLowerCase().includes(filter) ||
-            (expanded && subEntries.some((s) => s.name.toLowerCase().includes(filter)));
+            (expanded && hasRecursiveFilterMatch(entry.path));
           if (!hasFilterMatch) continue;
 
           const row = document.createElement("div");
@@ -433,8 +468,9 @@ export class WorkspaceSidebarController {
         } else {
           if (filter && !entry.name.toLowerCase().includes(filter)) continue;
           const row = document.createElement("div");
-          const isActive = activePath !== null && entry.path.toLowerCase() === activePath;
+          const isActive = activePath !== null && normalizePathKey(entry.path) === activePath;
           row.className = "ws-entry" + (isActive ? " active" : "");
+          row.dataset.filePath = entry.path;
           row.style.paddingLeft = `${16 + depth * 12}px`;
           row.title = entry.path;
 
@@ -451,9 +487,11 @@ export class WorkspaceSidebarController {
               if (settled) return;
               settled = true;
               this.renamingPath = null;
-              if (commit) {
-                await this.deps.renameFileOnDisk(entry.path, input.value, entry.name);
-              } else {
+              try {
+                if (commit) {
+                  await this.deps.renameFileOnDisk(entry.path, input.value, entry.name);
+                }
+              } finally {
                 this.render();
               }
             };

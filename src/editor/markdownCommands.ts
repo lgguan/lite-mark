@@ -32,13 +32,26 @@ export function computeToggleInlineWrap(
   const before = from >= mLen ? docText.slice(from - mLen, from) : "";
   const after = to + mLen <= docText.length ? docText.slice(to, to + mLen) : "";
   if (before === marker && after === marker) {
-    return {
-      from: from - mLen,
-      to: to + mLen,
-      insert: selected,
-      anchor: from - mLen,
-      head: from - mLen + selected.length,
-    };
+    // For single `*`, avoid unwrapping the inner `*` of bold `**word**` when toggling italic.
+    let shouldUnwrap = true;
+    if (marker === "*") {
+      let leftStars = 0;
+      while (from - 1 - leftStars >= 0 && docText[from - 1 - leftStars] === "*") leftStars++;
+      let rightStars = 0;
+      while (to + rightStars < docText.length && docText[to + rightStars] === "*") rightStars++;
+      if (leftStars % 2 === 0 && rightStars % 2 === 0) {
+        shouldUnwrap = false;
+      }
+    }
+    if (shouldUnwrap) {
+      return {
+        from: from - mLen,
+        to: to + mLen,
+        insert: selected,
+        anchor: from - mLen,
+        head: from - mLen + selected.length,
+      };
+    }
   }
 
   // Case 3: Wrap selection (or empty cursor)
@@ -54,8 +67,10 @@ export function computeToggleInlineWrap(
 
 export function toggleInlineWrap(view: EditorView, marker: string): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
+  const docText = state.doc.toString();
   const spec = state.changeByRange((range) => {
-    const res = computeToggleInlineWrap(state.doc.toString(), range.from, range.to, marker);
+    const res = computeToggleInlineWrap(docText, range.from, range.to, marker);
     return {
       changes: { from: res.from, to: res.to, insert: res.insert },
       range: EditorSelection.range(res.anchor, res.head),
@@ -68,6 +83,7 @@ export function toggleInlineWrap(view: EditorView, marker: string): boolean {
 
 export function setHeadingLevel(view: EditorView, level: 0 | 1 | 2 | 3 | 4 | 5 | 6): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
   const line = state.doc.lineAt(state.selection.main.from);
   const text = line.text;
   const headingMatch = text.match(/^(#{1,6})\s+/);
@@ -91,6 +107,7 @@ export function toggleLinePrefixMode(
   mode: "ul" | "ol" | "task" | "quote"
 ): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
   const { from, to } = state.selection.main;
   const startLine = state.doc.lineAt(from).number;
   const endLine = state.doc.lineAt(to).number;
@@ -146,6 +163,7 @@ export function toggleLinePrefixMode(
 
 export function insertLinkCommand(view: EditorView): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
   const { from, to } = state.selection.main;
   const selected = state.doc.sliceString(from, to);
   const label = selected || t("snippet.linkText");
@@ -164,6 +182,7 @@ export function insertLinkCommand(view: EditorView): boolean {
 
 export function insertCodeBlockCommand(view: EditorView, lang = ""): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
   const { from, to } = state.selection.main;
   const selected = state.doc.sliceString(from, to);
   const header = `\`\`\`${lang}\n`;
@@ -182,6 +201,7 @@ export function insertCodeBlockCommand(view: EditorView, lang = ""): boolean {
 
 export function insertSnippetAtCursor(view: EditorView, snippet: string, cursorOffset?: number): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
   const { from, to } = state.selection.main;
   const pos = cursorOffset !== undefined ? from + cursorOffset : from + snippet.length;
   view.dispatch({
@@ -207,6 +227,7 @@ export function toggleHtmlTagWrap(view: EditorView, tag: string): boolean {
   const openTag = `<${tag}>`;
   const closeTag = `</${tag}>`;
   const { state } = view;
+  if (state.readOnly) return false;
   const docText = state.doc.toString();
 
   const spec = state.changeByRange((range) => {
@@ -267,6 +288,7 @@ export function stripInlineFormattingText(text: string): string {
 
 export function clearInlineFormatting(view: EditorView): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
   const spec = state.changeByRange((range) => {
     if (range.empty) return { range };
     const selected = state.doc.sliceString(range.from, range.to);
@@ -360,12 +382,14 @@ export function insertDetailsTemplate(view: EditorView): boolean {
 }
 
 export function insertFrontMatterTemplate(view: EditorView): boolean {
+  if (view.state.readOnly) return false;
   const docText = view.state.doc.toString();
   if (docText.startsWith("---\n") || docText.startsWith("---\r\n")) {
     view.focus();
     return false;
   }
-  const snippet = `---\ntitle: ${t("snippet.fmTitle")}\nauthor: LiteMark\ndate: 2026-12-23\n---\n\n`;
+  const today = new Date().toISOString().slice(0, 10);
+  const snippet = `---\ntitle: ${t("snippet.fmTitle")}\nauthor: LiteMark\ndate: ${today}\n---\n\n`;
   view.dispatch({
     changes: { from: 0, to: 0, insert: snippet },
     selection: EditorSelection.cursor(11),
@@ -394,6 +418,7 @@ export function insertHorizontalRule(view: EditorView): boolean {
  */
 export function handleSmartEnter(view: EditorView): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
   const sel = state.selection.main;
   if (!sel.empty) {
     return false;

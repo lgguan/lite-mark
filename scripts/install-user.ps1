@@ -13,60 +13,90 @@ param(
     [string]$SourceExe = "",
     [string]$InstallDir = "$env:LOCALAPPDATA\LiteMark",
     [switch]$CloseRunning,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$PurgeData
 )
 
 $ErrorActionPreference = "Stop"
 
-Add-Type -Namespace Win32 -Name NativeNotify -MemberDefinition @"
+if (-not ("Win32.NativeNotify" -as [type])) {
+    Add-Type -Namespace Win32 -Name NativeNotify -MemberDefinition @"
 [System.Runtime.InteropServices.DllImport("shell32.dll")]
 public static extern void SHChangeNotify(int wEventId, int uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);
 "@
+}
 
 function Update-UserPath {
     param(
         [string]$AddDir,
         [string[]]$RemoveDirs = @()
     )
-    $current = [Environment]::GetEnvironmentVariable("Path", "User")
-    $parts = @()
-    if ($current) {
-        $parts = $current -split ";" | Where-Object { $_ -and $_.Trim() -ne "" }
+    $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    if ($null -eq $envKey) {
+        throw "无法打开 HKCU\Environment 注册表键"
     }
-    $removeSet = @()
-    foreach ($r in $RemoveDirs) {
-        if ($r) { $removeSet += $r.TrimEnd("\").ToLowerInvariant() }
-    }
-
-    $filtered = @()
-    $hasAdd = $false
-    $addNorm = if ($AddDir) { $AddDir.TrimEnd("\").ToLowerInvariant() } else { "" }
-
-    foreach ($p in $parts) {
-        $norm = $p.Trim().TrimEnd("\").ToLowerInvariant()
-        if ($removeSet -contains $norm) {
-            continue
+    try {
+        # Preserve REG_EXPAND_SZ tokens such as %USERPROFILE% and %JAVA_HOME% without expanding them.
+        $current = $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $parts = @()
+        if ($current) {
+            $parts = $current -split ";" | Where-Object { $_ -and $_.Trim() -ne "" }
         }
-        if ($addNorm -and $norm -eq $addNorm) {
-            if (-not $hasAdd) {
-                $filtered += $AddDir
-                $hasAdd = $true
+        $removeSet = @()
+        foreach ($r in $RemoveDirs) {
+            if ($r) { $removeSet += $r.Trim().TrimEnd("\").ToLowerInvariant() }
+        }
+
+        $filtered = @()
+        $hasAdd = $false
+        $addNorm = if ($AddDir) { $AddDir.Trim().TrimEnd("\").ToLowerInvariant() } else { "" }
+
+        foreach ($p in $parts) {
+            $trimmed = $p.Trim()
+            $norm = $trimmed.TrimEnd("\").ToLowerInvariant()
+            if ($removeSet -contains $norm) {
+                continue
             }
-            continue
+            if ($addNorm -and $norm -eq $addNorm) {
+                if (-not $hasAdd) {
+                    $filtered += $AddDir
+                    $hasAdd = $true
+                }
+                continue
+            }
+            $filtered += $trimmed
         }
-        $filtered += $p
+        if ($AddDir -and -not $hasAdd) {
+            $filtered += $AddDir
+        }
+        $envKey.SetValue('Path', ($filtered -join ";"), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+    } finally {
+        $envKey.Dispose()
     }
-    if ($AddDir -and -not $hasAdd) {
-        $filtered += $AddDir
+}
+
+function Get-LiteMarkProcesses {
+    $allowedDirs = @($InstallDir, $legacyScriptDir) | Where-Object { $_ } | ForEach-Object {
+        $_.TrimEnd('\').ToLowerInvariant()
     }
-    [Environment]::SetEnvironmentVariable("Path", ($filtered -join ";"), "User")
+    if ($SourceExe) {
+        $srcDir = Split-Path -Parent $SourceExe
+        if ($srcDir) { $allowedDirs += $srcDir.TrimEnd('\').ToLowerInvariant() }
+    }
+    @(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue | Where-Object {
+        $exePath = $null
+        try { $exePath = $_.Path } catch {}
+        if (-not $exePath) { return $_.ProcessName -ieq 'litemark' }
+        $dir = (Split-Path -Parent $exePath).TrimEnd('\').ToLowerInvariant()
+        return ($_.ProcessName -ieq 'litemark') -or ($allowedDirs -contains $dir)
+    })
 }
 
 function Stop-RunningLiteMarkIfNeeded {
     param(
         [string]$ActionLabel = "安装"
     )
-    $procs = @(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue)
+    $procs = Get-LiteMarkProcesses
     if ($procs.Count -eq 0) {
         return
     }
@@ -98,27 +128,27 @@ function Stop-RunningLiteMarkIfNeeded {
 
     $deadline = (Get-Date).AddSeconds(3)
     while ((Get-Date) -lt $deadline) {
-        $alive = @(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue)
+        $alive = Get-LiteMarkProcesses
         if ($alive.Count -eq 0) {
             break
         }
         Start-Sleep -Milliseconds 150
     }
 
-    $remaining = @(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue)
+    $remaining = Get-LiteMarkProcesses
     if ($remaining.Count -gt 0) {
         Write-Host "正在强制结束残留的 LiteMark 进程..."
         $remaining | Stop-Process -Force -ErrorAction SilentlyContinue
         $forceDeadline = (Get-Date).AddSeconds(3)
         while ((Get-Date) -lt $forceDeadline) {
-            if (@(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue).Count -eq 0) {
+            if ((Get-LiteMarkProcesses).Count -eq 0) {
                 break
             }
             Start-Sleep -Milliseconds 150
         }
     }
 
-    if (@(Get-Process -Name litemark, lm -ErrorAction SilentlyContinue).Count -gt 0) {
+    if ((Get-LiteMarkProcesses).Count -gt 0) {
         Write-Error "无法退出正在运行的 LiteMark 进程，请手动关闭后重试。"
         exit 1
     }
@@ -166,7 +196,20 @@ if ($Uninstall) {
     Remove-Item -Path $startMenuShortcut -Force -ErrorAction SilentlyContinue
     Update-UserPath -AddDir '' -RemoveDirs @($InstallDir, $legacyScriptDir)
     if (Test-Path $InstallDir) {
-        Remove-Item -Path $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
+        if ($PurgeData) {
+            Remove-Item -Path $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
+        } else {
+            # Preserve user drafts/, temp_assets/, and window-state.json unless -PurgeData is passed.
+            foreach ($binName in @('litemark.exe', 'lm.exe', 'install-user.ps1', 'uninstall.exe')) {
+                $f = Join-Path $InstallDir $binName
+                if (Test-Path $f) {
+                    Remove-Item -Path $f -Force -ErrorAction SilentlyContinue
+                }
+            }
+            if (@(Get-ChildItem -Path $InstallDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+                Remove-Item -Path $InstallDir -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
     [Win32.NativeNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
     Write-Host "LiteMark uninstalled from $InstallDir"
@@ -200,7 +243,9 @@ $installedMain = Join-Path $InstallDir 'litemark.exe'
 $installedLm = Join-Path $InstallDir 'lm.exe'
 $installedScript = Join-Path $InstallDir 'install-user.ps1'
 
-Copy-Item -Path $SourceExe -Destination $installedMain -Force
+if ((Resolve-Path $SourceExe).Path -ine $installedMain) {
+    Copy-Item -Path $SourceExe -Destination $installedMain -Force
+}
 if (Test-Path $installedLm) {
     Remove-Item -Force $installedLm
 }
@@ -209,7 +254,9 @@ try {
 } catch {
     Copy-Item -Path $installedMain -Destination $installedLm -Force
 }
-Copy-Item -Path $MyInvocation.MyCommand.Path -Destination $installedScript -Force
+if ((Resolve-Path $MyInvocation.MyCommand.Path).Path -ine $installedScript) {
+    Copy-Item -Path $MyInvocation.MyCommand.Path -Destination $installedScript -Force
+}
 
 $devReleaseDir = (Resolve-Path (Split-Path -Parent $SourceExe)).Path
 $removeFromPath = @()
@@ -296,7 +343,7 @@ Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayIcon' -Value "$installedMa
 Set-ItemProperty -Path $uninstallRegKey -Name 'InstallLocation' -Value $InstallDir
 Set-ItemProperty -Path $uninstallRegKey -Name 'NoModify' -Value 1 -Type DWord
 Set-ItemProperty -Path $uninstallRegKey -Name 'NoRepair' -Value 1 -Type DWord
-Set-ItemProperty -Path $uninstallRegKey -Name 'UninstallString' -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$installedScript`" -Uninstall"
+Set-ItemProperty -Path $uninstallRegKey -Name 'UninstallString' -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$installedScript`" -Uninstall -CloseRunning -InstallDir `"$InstallDir`""
 
 [Win32.NativeNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
 

@@ -23,7 +23,12 @@ import {
   extractTocHeadings,
   renderMarkdownToSafeHtml,
 } from "../preview/markdownEngine";
-import { observeLazyMermaidRender, renderMermaidCached, resolveMarkdownImageSrc } from "../preview/previewRenderer";
+import {
+  observeLazyMermaidRender,
+  renderMermaidCached,
+  resolveMarkdownImageSrc,
+  rewriteDomImageSources,
+} from "../preview/previewRenderer";
 import {
   TableEditWidget,
   flushActiveTableCell,
@@ -338,13 +343,18 @@ class TaskCheckboxWidget extends WidgetType {
   constructor(
     private checked: boolean,
     private lineZeroBased: number,
+    private readOnly: boolean,
     private onToggle: (lineZeroBased: number, checked: boolean) => void
   ) {
     super();
   }
 
   eq(other: TaskCheckboxWidget): boolean {
-    return other.checked === this.checked && other.lineZeroBased === this.lineZeroBased;
+    return (
+      other.checked === this.checked &&
+      other.lineZeroBased === this.lineZeroBased &&
+      other.readOnly === this.readOnly
+    );
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -352,10 +362,10 @@ class TaskCheckboxWidget extends WidgetType {
     input.type = "checkbox";
     input.className = "cm-lp-task-checkbox";
     input.checked = this.checked;
-    input.disabled = view.state.readOnly;
+    input.disabled = this.readOnly;
     input.addEventListener("mousedown", (e) => e.stopPropagation());
     input.addEventListener("change", () => {
-      if (view.state.readOnly) {
+      if (view.state.readOnly || this.readOnly) {
         input.checked = this.checked;
         return;
       }
@@ -492,36 +502,53 @@ class HtmlBlockWidget extends WidgetType {
   constructor(
     private markdownRaw: string,
     private className: string,
-    private expandFrontMatter = false
+    private deps: LivePreviewDeps
   ) {
     super();
   }
 
   eq(other: HtmlBlockWidget): boolean {
-    return (
-      other.markdownRaw === this.markdownRaw &&
-      other.className === this.className &&
-      other.expandFrontMatter === this.expandFrontMatter
-    );
+    return other.markdownRaw === this.markdownRaw && other.className === this.className;
   }
 
   toDOM(view: EditorView): HTMLElement {
     const wrapper = document.createElement("div");
     wrapper.className = `cm-lp-widget markdown-body ${this.className}`;
     wrapper.innerHTML = renderMarkdownToSafeHtml(this.markdownRaw);
-    if (this.expandFrontMatter) {
-      wrapper.querySelectorAll("details.lm-frontmatter").forEach((el) => {
-        el.setAttribute("open", "");
-      });
-    }
+    rewriteDomImageSources(wrapper, this.deps.getDocPath());
     wrapper.querySelectorAll("details.lm-frontmatter").forEach((el) => {
       el.addEventListener("toggle", () => {
         if (wrapper.isConnected) view.requestMeasure();
       });
     });
+    // Intercept link clicks so read-only / Ctrl+Click routes safely and never navigates the WebView.
+    wrapper.addEventListener("click", (e) => {
+      const targetEl = e.target as HTMLElement | null;
+      const link = targetEl?.closest("a") as HTMLAnchorElement | null;
+      if (!link) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (view.state.readOnly || e.ctrlKey || e.metaKey) {
+        const wikiTarget = link.getAttribute("data-wiki-target");
+        if (wikiTarget) {
+          this.deps.onOpenLink(`[[${wikiTarget}]]`);
+          return;
+        }
+        const href = link.getAttribute("href");
+        if (href) {
+          this.deps.onOpenLink(href);
+        }
+      }
+    });
     wrapper.addEventListener("mousedown", (e) => {
       const targetEl = e.target as HTMLElement | null;
       if (targetEl?.closest("summary")) return;
+      const link = targetEl?.closest("a");
+      if (link && (view.state.readOnly || e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       const copyBtn = targetEl?.closest(".lm-copy-btn") as HTMLButtonElement | null;
       if (copyBtn) {
         e.preventDefault();
@@ -540,17 +567,7 @@ class HtmlBlockWidget extends WidgetType {
       if (view.state.readOnly) return;
       e.preventDefault();
       let pos = Math.min(view.posAtDOM(wrapper), view.state.doc.length);
-      const clickedTr = targetEl?.closest("tr");
-      if (clickedTr && this.className === "cm-lp-table-block") {
-        const allRows = Array.from(wrapper.querySelectorAll("tr"));
-        const rowIndex = allRows.indexOf(clickedTr);
-        if (rowIndex > 0) {
-          const baseLine = view.state.doc.lineAt(pos).number;
-          // Skip markdown separator line (index 1 in raw source) for tbody rows
-          const targetLineNum = Math.min(view.state.doc.lines, baseLine + rowIndex + 1);
-          pos = view.state.doc.line(targetLineNum).from;
-        }
-      } else if (this.className === "cm-lp-code-block") {
+      if (this.className === "cm-lp-code-block") {
         const baseLine = view.state.doc.lineAt(pos).number;
         const targetLineNum = Math.min(view.state.doc.lines, baseLine + 1);
         pos = view.state.doc.line(targetLineNum).from;
@@ -897,16 +914,16 @@ function buildBlockDecorationsFromBlocks(
     } else if (blk.kind === "math") {
       widget = new MathWidget(blk.raw, true);
     } else if (blk.kind === "frontmatter") {
-      widget = new HtmlBlockWidget(blk.raw, "cm-lp-frontmatter-block", false);
+      widget = new HtmlBlockWidget(blk.raw, "cm-lp-frontmatter-block", deps);
     } else if (blk.kind === "code") {
-      widget = new HtmlBlockWidget(blk.raw, "cm-lp-code-block");
+      widget = new HtmlBlockWidget(blk.raw, "cm-lp-code-block", deps);
     } else if (blk.kind === "details") {
-      widget = new HtmlBlockWidget(blk.raw, "cm-lp-details-block");
+      widget = new HtmlBlockWidget(blk.raw, "cm-lp-details-block", deps);
     } else if (blk.kind === "toc") {
       cachedHeadings ??= extractTocHeadings(state.doc.toString());
       widget = new TocBlockWidget(cachedHeadings);
     } else {
-      widget = new HtmlBlockWidget(blk.raw, "cm-lp-alert-block");
+      widget = new HtmlBlockWidget(blk.raw, "cm-lp-alert-block", deps);
     }
 
     decos.push(Decoration.replace({ widget, block: true }).range(blk.from, blk.to));
@@ -947,10 +964,12 @@ function buildViewportInlineDecorations(
   const replacedRanges: Array<{ from: number; to: number }> = [];
   const codeSpans: Array<{ from: number; to: number }> = [];
 
-  // Record block replacement ranges so inline logic skips already-replaced blocks
-  blockDecos.between(0, doc.length, (from, to) => {
-    replacedRanges.push({ from, to });
-  });
+  // Record block replacement ranges in the viewport only so inline logic scales with visible lines.
+  for (const { from: vFrom, to: vTo } of view.visibleRanges) {
+    blockDecos.between(vFrom, vTo, (from, to) => {
+      replacedRanges.push({ from, to });
+    });
+  }
 
   const addReplace = (from: number, to: number, deco: Decoration) => {
     if (from >= to) return;
@@ -1068,7 +1087,7 @@ function buildViewportInlineDecorations(
               node.from,
               node.to,
               Decoration.replace({
-                widget: new TaskCheckboxWidget(checked, lineZero, deps.onToggleTaskAtLine),
+                widget: new TaskCheckboxWidget(checked, lineZero, isReadOnly, deps.onToggleTaskAtLine),
               })
             );
           }
@@ -1236,7 +1255,10 @@ function buildViewportInlineDecorations(
   return Decoration.set(decos, true);
 }
 
-const BLOCK_TRIGGER_CHAR_RE = /[`~$|>\[\]<:\-=]/;
+// Only trigger full multi-line block re-scan when an edited line looks like a block marker
+// (fence, math, table pipe, blockquote/alert, details tag, TOC, ref-image def, or frontmatter/HR).
+const BLOCK_TRIGGER_LINE_RE =
+  /^\s*(?:`{3}|~{3}|\$\$|\||>|\[[^\]]+\]:|<\/?details|\[\[?toc\]\]?|---)|\|/i;
 
 /**
  * Check whether an ordinary single-line edit stays outside all cached multi-line blocks
@@ -1279,8 +1301,8 @@ export function canReuseBlockCacheOnChange(
       return;
     }
     if (
-      BLOCK_TRIGGER_CHAR_RE.test(startLineA.text) ||
-      BLOCK_TRIGGER_CHAR_RE.test(lineB.text) ||
+      BLOCK_TRIGGER_LINE_RE.test(startLineA.text) ||
+      BLOCK_TRIGGER_LINE_RE.test(lineB.text) ||
       (hasTocBlock && (startLineA.text.trimStart().startsWith("#") || lineB.text.trimStart().startsWith("#")))
     ) {
       reusable = false;
@@ -1293,7 +1315,8 @@ export function canReuseBlockCacheOnChange(
 function mapBlockCacheState(
   prev: BlockCacheState,
   state: EditorView["state"],
-  changes: Transaction["changes"]
+  changes: Transaction["changes"],
+  deps: LivePreviewDeps
 ): BlockCacheState {
   const blocks = prev.blocks.map((b) => ({
     ...b,
@@ -1301,11 +1324,24 @@ function mapBlockCacheState(
     to: changes.mapPos(b.to, -1),
   }));
   const rawTableRange = state.field(rawSourceTablePosField, false) ?? null;
+  const nextMask = computeBlockMask(state, blocks, rawTableRange);
+  const visibilityChanged =
+    prev.blocks.length === blocks.length &&
+    prev.mask
+      .split(",")
+      .map((s) => s.slice(-1))
+      .join("") !==
+      nextMask
+        .split(",")
+        .map((s) => s.slice(-1))
+        .join("");
   return {
     blocks,
     refImages: prev.refImages,
-    mask: computeBlockMask(state, blocks, rawTableRange),
-    decorations: prev.decorations.map(changes),
+    mask: nextMask,
+    decorations: visibilityChanged
+      ? buildBlockDecorationsFromBlocks(state, blocks, deps, rawTableRange)
+      : prev.decorations.map(changes),
   };
 }
 
@@ -1319,13 +1355,13 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
     },
     update(prev, tr) {
       if (tr.isUserEvent("input.type.compose")) {
-        return mapBlockCacheState(prev, tr.state, tr.changes);
+        return mapBlockCacheState(prev, tr.state, tr.changes, deps);
       }
       const hasRefresh = tr.effects.some((e) => e.is(refreshLivePreviewEffect));
       const treeChanged = syntaxTree(tr.startState) !== syntaxTree(tr.state);
       if (tr.docChanged) {
         if (!hasRefresh && canReuseBlockCacheOnChange(prev, tr)) {
-          return mapBlockCacheState(prev, tr.state, tr.changes);
+          return mapBlockCacheState(prev, tr.state, tr.changes, deps);
         }
         return buildBlockCache(tr.state, deps);
       }

@@ -11,7 +11,11 @@ export interface CompareManagerDeps {
   getRightEditor: () => EditorManager;
   getRightPreview: () => PreviewRenderer;
   getTabText: (tab: TabDoc) => string;
-  getAppearance: (override?: { viewMode?: ViewMode; docPath?: string | null }) => EditorAppearance;
+  getAppearance: (override?: {
+    viewMode?: ViewMode;
+    docPath?: string | null;
+    readOnly?: boolean;
+  }) => EditorAppearance;
   getMountedLeftTabId: () => string | null;
   getTheme: () => ThemeMode;
   getDefaultViewMode: () => ViewMode;
@@ -188,7 +192,11 @@ export class CompareController {
         try {
           this.deps.getRightEditor().swapState(
             rTab.editorState,
-            this.deps.getAppearance({ viewMode: "editor", docPath: rTab.filePath })
+            this.deps.getAppearance({
+              viewMode: "editor",
+              docPath: rTab.filePath,
+              readOnly: Boolean(rTab.readOnly),
+            })
           );
           this.mountedTabId = rTab.id;
         } finally {

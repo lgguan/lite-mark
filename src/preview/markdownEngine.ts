@@ -60,12 +60,15 @@ function extractFrontMatter(source: string): {
   const lineOffset = match[0].split(/\r?\n/).length - 1;
   const body = source.slice(match[0].length);
   try {
-    const parsed = yaml.load(match[1]);
+    const parsed = yaml.load(match[1], { schema: yaml.JSON_SCHEMA });
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const rows = Object.entries(parsed as Record<string, unknown>)
         .map(([k, v]) => {
-          const valStr =
+          let valStr =
             typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "");
+          if (valStr.length > 4096) {
+            valStr = `${valStr.slice(0, 4096)}…`;
+          }
           return `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(valStr)}</td></tr>`;
         })
         .join("");
@@ -130,12 +133,6 @@ function githubAlertsPlugin(md: MarkdownIt): void {
 
       if (remainder.trim().length > 0) {
         firstInline.content = remainder;
-        if (firstInline.children && firstInline.children.length > 0) {
-          // Re-tokenize inline remainder cleanly
-          const nextChildren: typeof firstInline.children = [];
-          md.inline.parse(remainder, state.md, state.env, nextChildren);
-          firstInline.children = nextChildren;
-        }
       } else {
         // Remove empty paragraph holding only [!NOTE]
         tokens.splice(i + 1, 3);
@@ -294,7 +291,9 @@ function createMarkdownIt(): MarkdownIt {
 
   const defaultValidateLink = md.validateLink.bind(md);
   md.validateLink = (url: string): boolean => {
-    if (/^file:/i.test(url.trim())) return true;
+    const trimmed = url.trim();
+    // Allow local file:/// links only; reject UNC/remote host file://host/... links.
+    if (/^file:\/\/\/[a-z]:[\\/]/i.test(trimmed)) return true;
     return defaultValidateLink(url);
   };
 
@@ -323,8 +322,7 @@ function createMarkdownIt(): MarkdownIt {
   md.use(tocPlugin);
 
   // Wrap fenced code blocks (mermaid / math / highlighted code)
-  const defaultFence = md.renderer.rules.fence;
-  md.renderer.rules.fence = (tokens, idx, _options, _env, _self) => {
+  md.renderer.rules.fence = (tokens, idx) => {
     const token = tokens[idx];
     const info = token.info.trim();
     const lang = info.split(/\s+/)[0].toLowerCase();
@@ -353,17 +351,13 @@ function createMarkdownIt(): MarkdownIt {
     let highlighted: string;
     if (lang && hljs.getLanguage(lang)) {
       highlighted = hljs.highlight(token.content, { language: lang, ignoreIllegals: true }).value;
-    } else if (token.content.length < 25000) {
+    } else if (!lang && token.content.length < 2000) {
       highlighted = hljs.highlightAuto(token.content).value;
     } else {
       highlighted = escapeHtml(token.content);
     }
 
     const langLabel = lang || "text";
-    if (!defaultFence) {
-      return `<pre${lineAttrs}><code class="hljs language-${escapeHtml(langLabel)}">${highlighted}</code></pre>`;
-    }
-
     return `<div class="lm-code-wrapper"${lineAttrs}><div class="lm-code-header"><span>${escapeHtml(langLabel)}</span><button type="button" class="lm-copy-btn">${escapeHtml(t("preview.copy"))}</button></div><pre><code class="hljs language-${escapeHtml(langLabel)}">${highlighted}</code></pre></div>\n`;
   };
 
@@ -428,7 +422,7 @@ export function renderMarkdownToSafeHtml(source: string): string {
       "target",
       "align",
     ],
-    FORBID_TAGS: ["script", "iframe", "object", "embed", "form"],
+    FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "select", "textarea", "option"],
     FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover"],
     ALLOWED_URI_REGEXP:
       /^(?:(?:(?:f|ht)tps?|file|mailto|tel|callto|sms|cid|xmpp|matrix|data|asset|blob):|(?:[a-z]:(?:\/|\\|%2f|%5c))|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,

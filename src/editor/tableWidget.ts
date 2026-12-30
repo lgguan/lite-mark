@@ -146,7 +146,7 @@ function renderCellDisplayHtml(cellMd: string): string {
 }
 
 function commitTableCellSession(ctrl: TableDomController): void {
-  if (ctrl.view.state.readOnly) return;
+  if (ctrl.view.state.readOnly || !ctrl.tableEl.isConnected) return;
   const session = ctrl.activeCell;
   if (!session) return;
   if (session.timer !== null) {
@@ -531,6 +531,7 @@ export class TableEditWidget extends WidgetType {
     tableControllers.set(wrapper, ctrl);
 
     const runAction = (mutation: Parameters<typeof runTableMutation>[1]) => {
+      if (ctrl.view.state.readOnly) return;
       commitTableCellSession(ctrl);
       const targetRow = ctrl.activeCell?.row ?? 0;
       const targetCol = ctrl.activeCell?.col ?? 0;
@@ -548,6 +549,7 @@ export class TableEditWidget extends WidgetType {
     };
 
     const deleteWholeTable = () => {
+      if (ctrl.view.state.readOnly) return;
       const targetRow = ctrl.activeCell?.row ?? 0;
       const targetCol = ctrl.activeCell?.col ?? 0;
       ctrl.activeCell = null;
@@ -765,6 +767,18 @@ export class TableEditWidget extends WidgetType {
     }
     view.requestMeasure();
     return true;
+  }
+
+  destroy(dom: HTMLElement): void {
+    const ctrl = tableControllers.get(dom);
+    if (ctrl?.activeCell) {
+      if (ctrl.activeCell.timer !== null) {
+        window.clearTimeout(ctrl.activeCell.timer);
+        ctrl.activeCell.timer = null;
+      }
+      ctrl.activeCell = null;
+    }
+    tableControllers.delete(dom);
   }
 
   ignoreEvent(): boolean {

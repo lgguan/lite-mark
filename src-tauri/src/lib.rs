@@ -95,11 +95,7 @@ fn read_piped_stdin_text() -> Option<String> {
 
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--install-cli") {
-        let _ = commands::windows_install::ensure_lm_executable();
-        return;
-    }
-    if args.iter().any(|a| a == "--uninstall-cli") {
+    if args.get(1).map(String::as_str) == Some("--uninstall-cli") {
         let _ = commands::windows_install::remove_lm_from_user_path();
         return;
     }

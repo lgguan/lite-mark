@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { EditorAppearance, EditorManager } from "../editor/editorManager";
 import { UserSettings, loadSavedSession, saveSessionSnapshot } from "./settingsStore";
-import { TabDoc, TabStore, ViewMode } from "./tabStore";
+import { TabDoc, TabStore, ViewMode, normalizePathKey } from "./tabStore";
 
 export interface DraftEntry {
   tabId: string;
@@ -69,7 +69,8 @@ export class SessionController {
     const timer = window.setTimeout(() => {
       this.draftTimers.delete(tab.id);
       const content = this.deps.getTabText(tab);
-      if (!tab.isDirty && !tab.filePath && content.length === 0) {
+      // Only persist drafts for dirty tabs or non-empty untitled buffers; clean disk files live on disk.
+      if (!tab.isDirty && (tab.filePath || content.length === 0)) {
         void invoke("clear_draft", { tabId: tab.id });
         return;
       }
@@ -116,7 +117,7 @@ export class SessionController {
     for (const tab of this.deps.store.tabs) {
       this.cancelDraftTimer(tab.id);
       const content = this.deps.getTabText(tab);
-      if (!tab.isDirty && !tab.filePath && content.length === 0) continue;
+      if (!tab.isDirty && (tab.filePath || content.length === 0)) continue;
       activeIds.push(tab.id);
       const entry: DraftEntry = {
         tabId: tab.id,
@@ -149,7 +150,7 @@ export class SessionController {
         if (
           opened &&
           savedSession.activeFilePath &&
-          rec.filePath.toLowerCase() === savedSession.activeFilePath.toLowerCase()
+          normalizePathKey(rec.filePath) === normalizePathKey(savedSession.activeFilePath)
         ) {
           preferredTabId = opened.id;
         }
@@ -159,11 +160,14 @@ export class SessionController {
     if (settings.hotExit) {
       try {
         const drafts = await invoke<DraftEntry[]>("load_drafts");
+        const rewrites: Promise<unknown>[] = [];
         for (const d of drafts) {
           if (d.filePath) {
             const existing = this.deps.store.findByPath(d.filePath);
             if (existing) {
               if (d.isDirty) {
+                existing.encoding = d.encoding;
+                existing.lineEnding = d.lineEnding;
                 existing.editorState = this.deps.getEditor().createState(
                   d.content,
                   this.deps.getEditorAppearance({
@@ -172,18 +176,37 @@ export class SessionController {
                   })
                 );
                 existing.isDirty = true;
+                // Persist under existing.id BEFORE pruneStaleDrafts() removes the old draft ID.
+                rewrites.push(
+                  invoke("save_draft", {
+                    entry: {
+                      ...d,
+                      tabId: existing.id,
+                      updatedAt: Date.now(),
+                    },
+                  }).catch(() => {})
+                );
               }
               if (savedSession?.activeTabId === d.tabId) preferredTabId = existing.id;
-            } else {
+            } else if (d.isDirty) {
+              let diskSavedContent = "";
+              try {
+                const probe = await invoke<{ exists: boolean; content: string }>("read_markdown_file", {
+                  path: d.filePath,
+                });
+                if (probe.exists) diskSavedContent = probe.content;
+              } catch {
+                // Keep empty savedContent if file is unavailable
+              }
               const tab = this.deps.createTab({
                 id: d.tabId,
                 title: d.title,
                 filePath: d.filePath,
                 content: d.content,
-                savedContent: d.isDirty ? "" : d.content,
+                savedContent: diskSavedContent,
                 encoding: d.encoding,
                 lineEnding: d.lineEnding,
-                isDirty: d.isDirty,
+                isDirty: true,
               });
               void invoke("watch_markdown_file", { path: d.filePath });
               if (savedSession?.activeTabId === d.tabId) preferredTabId = tab.id;
@@ -202,6 +225,9 @@ export class SessionController {
               preferredTabId = tab.id;
             }
           }
+        }
+        if (rewrites.length > 0) {
+          await Promise.allSettled(rewrites);
         }
       } catch {
         // Ignore draft load failure

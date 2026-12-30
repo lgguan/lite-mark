@@ -89,7 +89,21 @@ pub fn split_path_and_line(raw: &str) -> (&str, Option<u32>) {
 }
 
 pub fn resolve_target_path(raw: &str, cwd: &Path) -> CliFileTarget {
-    let (path_part, line) = split_path_and_line(raw);
+    // Windows Explorer Directory\Background "%V" on drive roots like `C:\` turns into `C:"` under CommandLineToArgvW.
+    let cleaned_raw: std::borrow::Cow<'_, str> = if raw.ends_with('"') {
+        let stripped = raw.trim_end_matches('"');
+        if stripped.len() == 2
+            && stripped.as_bytes()[0].is_ascii_alphabetic()
+            && stripped.as_bytes()[1] == b':'
+        {
+            std::borrow::Cow::Owned(format!(r"{stripped}\"))
+        } else {
+            std::borrow::Cow::Borrowed(stripped)
+        }
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+    let (path_part, line) = split_path_and_line(&cleaned_raw);
     let candidate = Path::new(path_part);
     let joined = if candidate.is_absolute() {
         candidate.to_path_buf()
@@ -100,7 +114,7 @@ pub fn resolve_target_path(raw: &str, cwd: &Path) -> CliFileTarget {
     let exists = normalized.exists();
     let final_path = if exists {
         std::fs::canonicalize(&normalized)
-            .map(|p| strip_unc_prefix(p))
+            .map(strip_extended_path_prefix)
             .unwrap_or(normalized)
     } else {
         normalized
@@ -113,7 +127,7 @@ pub fn resolve_target_path(raw: &str, cwd: &Path) -> CliFileTarget {
     }
 }
 
-fn strip_unc_prefix(path: PathBuf) -> PathBuf {
+pub fn strip_extended_path_prefix(path: PathBuf) -> PathBuf {
     let s = path.to_string_lossy();
     if let Some(stripped) = s.strip_prefix(r"\\?\") {
         // Avoid breaking \\?\UNC\...
@@ -286,5 +300,12 @@ mod tests {
         assert!(piped.files.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalizes_windows_explorer_drive_root_trailing_quote() {
+        let target = resolve_target_path(r#"C:""#, Path::new(r"C:\work"));
+        assert!(target.path.eq_ignore_ascii_case(r"C:\"));
+        assert_eq!(target.line, None);
     }
 }

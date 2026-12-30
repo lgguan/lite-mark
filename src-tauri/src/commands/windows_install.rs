@@ -62,7 +62,7 @@ pub fn merge_user_path_entries(
 #[cfg(windows)]
 fn update_user_path_env(add_dir: Option<&Path>, remove_dirs: &[PathBuf]) -> Result<bool, String> {
     use windows::core::w;
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, LPARAM, WPARAM};
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, LPARAM, WPARAM};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
         KEY_READ, KEY_WRITE, REG_EXPAND_SZ, REG_VALUE_TYPE,
@@ -95,9 +95,16 @@ fn update_user_path_env(add_dir: Option<&Path>, remove_dirs: &[PathBuf]) -> Resu
             Some(&mut byte_len),
         );
 
-        let existing = if size_res.is_ok() && byte_len >= 2 {
+        let existing = if size_res.0 == ERROR_FILE_NOT_FOUND.0 {
+            String::new()
+        } else if size_res.is_err() {
+            let _ = RegCloseKey(hkey);
+            return Err(format!("查询用户 PATH 长度失败: {:?}", size_res));
+        } else if byte_len < 2 {
+            String::new()
+        } else {
             let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
-            let read_res = RegQueryValueExW(
+            let mut read_res = RegQueryValueExW(
                 hkey,
                 w!("Path"),
                 None,
@@ -105,18 +112,25 @@ fn update_user_path_env(add_dir: Option<&Path>, remove_dirs: &[PathBuf]) -> Resu
                 Some(buf.as_mut_ptr() as *mut u8),
                 Some(&mut byte_len),
             );
-            if read_res.is_ok() {
-                let u16_len = (byte_len as usize / 2).min(buf.len());
-                let slice = &buf[..u16_len];
-                let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-                String::from_utf16_lossy(&slice[..end])
-            } else {
-                String::new()
+            if read_res.0 == ERROR_MORE_DATA.0 {
+                buf.resize((byte_len as usize).div_ceil(2).max(1), 0);
+                read_res = RegQueryValueExW(
+                    hkey,
+                    w!("Path"),
+                    None,
+                    Some(&mut val_type),
+                    Some(buf.as_mut_ptr() as *mut u8),
+                    Some(&mut byte_len),
+                );
             }
-        } else if size_res.0 == ERROR_FILE_NOT_FOUND.0 {
-            String::new()
-        } else {
-            String::new()
+            if read_res.is_err() {
+                let _ = RegCloseKey(hkey);
+                return Err(format!("读取用户 PATH 失败: {:?}", read_res));
+            }
+            let u16_len = (byte_len as usize / 2).min(buf.len());
+            let slice = &buf[..u16_len];
+            let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+            String::from_utf16_lossy(&slice[..end])
         };
 
         let add_str = add_dir.map(|p| p.to_string_lossy().into_owned());
@@ -158,20 +172,29 @@ fn update_user_path_env(_add_dir: Option<&Path>, _remove_dirs: &[PathBuf]) -> Re
     Ok(false)
 }
 
+fn same_dir_case_insensitive(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        crate::cli::strip_extended_path_prefix(fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
 fn legacy_cli_dirs(current_bin_dir: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         let legacy = PathBuf::from(local).join("Programs").join("LiteMark");
-        if legacy != current_bin_dir {
+        if !same_dir_case_insensitive(&legacy, current_bin_dir) {
             dirs.push(legacy);
         }
     }
     dirs
 }
 
-/// Create `lm.exe` next to `litemark.exe` (hardlink or copy) and register its directory in User PATH.
-#[tauri::command]
-pub fn ensure_lm_executable() -> Result<CliSetupResult, String> {
+pub fn ensure_lm_executable_sync() -> Result<CliSetupResult, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let bin_dir = exe
         .parent()
@@ -183,7 +206,7 @@ pub fn ensure_lm_executable() -> Result<CliSetupResult, String> {
         }
     }
     let stale = legacy_cli_dirs(bin_dir);
-    let added_to_path = update_user_path_env(Some(bin_dir), &stale).unwrap_or(false);
+    let added_to_path = update_user_path_env(Some(bin_dir), &stale)?;
     Ok(CliSetupResult {
         lm_exe_path: lm_exe.to_string_lossy().into_owned(),
         bin_dir: bin_dir.to_string_lossy().into_owned(),
@@ -191,7 +214,15 @@ pub fn ensure_lm_executable() -> Result<CliSetupResult, String> {
     })
 }
 
-/// Remove the current executable directory from User PATH (invoked by uninstaller).
+/// Create `lm.exe` next to `litemark.exe` (hardlink or copy) and register its directory in User PATH.
+#[tauri::command]
+pub async fn ensure_lm_executable() -> Result<CliSetupResult, String> {
+    tauri::async_runtime::spawn_blocking(ensure_lm_executable_sync)
+        .await
+        .map_err(|e| format!("后台配置 CLI 失败: {e}"))?
+}
+
+/// Remove the current executable directory from User PATH (invoked by NSIS uninstaller).
 pub fn remove_lm_from_user_path() -> Result<bool, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let bin_dir = exe
@@ -210,10 +241,17 @@ pub fn reconcile_nsis_install() {
         return;
     }
 
-    let _ = ensure_lm_executable();
+    let _ = ensure_lm_executable_sync();
     for dir in legacy_cli_dirs(bin_dir) {
-        if dir.exists() {
-            let _ = fs::remove_dir_all(&dir);
+        if dir.is_dir() {
+            for fname in ["litemark.exe", "lm.exe", "install-user.ps1", "uninstall.exe"] {
+                let f = dir.join(fname);
+                if f.exists() {
+                    let _ = fs::remove_file(&f);
+                }
+            }
+            // Only removes directory if completely empty (never wipes user data/drafts)
+            let _ = fs::remove_dir(&dir);
         }
     }
     let legacy_script = bin_dir.join("install-user.ps1");
@@ -266,5 +304,17 @@ mod tests {
         );
         assert!(did_remove);
         assert_eq!(removed, r"C:\Windows\System32;C:\Tools");
+    }
+
+    #[test]
+    fn compares_legacy_cli_dirs_case_insensitively() {
+        assert!(same_dir_case_insensitive(
+            Path::new(r"C:\Users\Test\AppData\Local\Programs\LiteMark\"),
+            Path::new(r"c:/users/test/appdata/local/programs/litemark"),
+        ));
+        assert!(!same_dir_case_insensitive(
+            Path::new(r"C:\Users\Test\AppData\Local\LiteMark"),
+            Path::new(r"C:\Users\Test\AppData\Local\Programs\LiteMark"),
+        ));
     }
 }

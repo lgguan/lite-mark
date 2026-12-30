@@ -77,10 +77,11 @@ export class ExportModalsController {
     this.elConfirmBtn.textContent = t("tableModal.applyBtn");
     const colRows = aligns
       .map((a, idx) => {
-        const colTitle = (headers[idx] || t("tableModal.colFallback", { idx: idx + 1 })).replace(
-          /</g,
-          "&lt;"
-        );
+        const colTitle = (headers[idx] || t("tableModal.colFallback", { idx: idx + 1 }))
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
         return `
           <div class="dialog-row">
             <span>${t("tableModal.colHeader", { idx: idx + 1, title: colTitle })}</span>
@@ -185,7 +186,7 @@ export class ExportModalsController {
     this.elModal.classList.remove("hidden");
     this.confirmHandler = async () => {
       const inlineBase64 =
-        (document.getElementById("exp-md-mode") as HTMLSelectElement).value === "single";
+        (this.elBody.querySelector("#exp-md-mode") as HTMLSelectElement).value === "single";
       this.elModal.classList.add("hidden");
       const outPath = await saveDialog({
         title: t("export.mdDialogTitle"),
@@ -235,11 +236,11 @@ export class ExportModalsController {
     `;
     this.elModal.classList.remove("hidden");
     this.confirmHandler = async () => {
-      const themeChoice = (document.getElementById("exp-html-theme") as HTMLSelectElement).value;
+      const themeChoice = (this.elBody.querySelector("#exp-html-theme") as HTMLSelectElement).value;
       const exportTheme: ThemeMode =
         themeChoice === "current" ? this.deps.getActiveTheme() : (themeChoice as ThemeMode);
-      const inlineImages = (document.getElementById("exp-inline-img") as HTMLInputElement).checked;
-      const includeToc = (document.getElementById("exp-html-toc") as HTMLInputElement).checked;
+      const inlineImages = (this.elBody.querySelector("#exp-inline-img") as HTMLInputElement).checked;
+      const includeToc = (this.elBody.querySelector("#exp-html-toc") as HTMLInputElement).checked;
       this.elModal.classList.add("hidden");
       const doc = this.deps.getActiveDocument();
       const outPath = await saveDialog({
@@ -308,19 +309,19 @@ export class ExportModalsController {
     `;
     this.elModal.classList.remove("hidden");
     this.confirmHandler = async () => {
-      const themeChoice = (document.getElementById("exp-pdf-theme") as HTMLSelectElement).value;
+      const themeChoice = (this.elBody.querySelector("#exp-pdf-theme") as HTMLSelectElement).value;
       const exportTheme: ThemeMode =
         themeChoice === "current" ? this.deps.getActiveTheme() : "light";
-      const paperSize = (document.getElementById("exp-pdf-paper") as HTMLSelectElement).value;
+      const paperSize = (this.elBody.querySelector("#exp-pdf-paper") as HTMLSelectElement).value;
       const landscape =
-        (document.getElementById("exp-pdf-orient") as HTMLSelectElement).value === "landscape";
+        (this.elBody.querySelector("#exp-pdf-orient") as HTMLSelectElement).value === "landscape";
       const marginMm = Number(
-        (document.getElementById("exp-pdf-margin") as HTMLInputElement).value || "14"
+        (this.elBody.querySelector("#exp-pdf-margin") as HTMLInputElement).value || "14"
       );
-      const printBackgrounds = (document.getElementById("exp-pdf-bg") as HTMLInputElement).checked;
-      const displayHeaderFooter = (document.getElementById("exp-pdf-hf") as HTMLInputElement)
+      const printBackgrounds = (this.elBody.querySelector("#exp-pdf-bg") as HTMLInputElement).checked;
+      const displayHeaderFooter = (this.elBody.querySelector("#exp-pdf-hf") as HTMLInputElement)
         .checked;
-      const openAfterExport = (document.getElementById("exp-pdf-open") as HTMLInputElement).checked;
+      const openAfterExport = (this.elBody.querySelector("#exp-pdf-open") as HTMLInputElement).checked;
 
       this.elModal.classList.add("hidden");
       const doc = this.deps.getActiveDocument();
@@ -331,7 +332,7 @@ export class ExportModalsController {
       });
       if (!outPath) return;
       try {
-        const scheme = exportTheme === "light" ? "github" : undefined;
+        const scheme = themeChoice === "light" ? "github" : undefined;
         const payload = await this.buildPayload(true, exportTheme, false, scheme);
         await invoke("export_pdf", {
           outputPath: outPath,
@@ -389,14 +390,14 @@ export class ExportModalsController {
     `;
     this.elModal.classList.remove("hidden");
     this.confirmHandler = async () => {
-      const themeChoice = (document.getElementById("exp-png-theme") as HTMLSelectElement).value;
+      const themeChoice = (this.elBody.querySelector("#exp-png-theme") as HTMLSelectElement).value;
       const exportTheme: ThemeMode =
         themeChoice === "current" ? this.deps.getActiveTheme() : (themeChoice as ThemeMode);
       const widthPx = Number(
-        (document.getElementById("exp-png-width") as HTMLSelectElement).value
+        (this.elBody.querySelector("#exp-png-width") as HTMLSelectElement).value
       );
       const scale = Number(
-        (document.getElementById("exp-png-scale") as HTMLSelectElement).value
+        (this.elBody.querySelector("#exp-png-scale") as HTMLSelectElement).value
       );
       this.elModal.classList.add("hidden");
       const doc = this.deps.getActiveDocument();

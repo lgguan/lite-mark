@@ -44,19 +44,30 @@ function padRightVisual(text: string, targetWidth: number): string {
 
 function splitTableRow(line: string): string[] {
   const trimmed = line.trim();
-  const inner = trimmed.replace(/^\|/, "").replace(/\|$/, "");
-  // Split on unescaped pipes
+  let inner = trimmed.startsWith("|") ? trimmed.slice(1) : trimmed;
+  if (inner.endsWith("|")) {
+    let slashes = 0;
+    for (let k = inner.length - 2; k >= 0 && inner[k] === "\\"; k--) slashes++;
+    if (slashes % 2 === 0) {
+      inner = inner.slice(0, -1);
+    }
+  }
+  // Split on unescaped pipes (track consecutive backslashes accurately)
   const cells: string[] = [];
   let current = "";
+  let slashRun = 0;
   for (let i = 0; i < inner.length; i++) {
-    if (inner[i] === "\\" && i + 1 < inner.length && inner[i + 1] === "|") {
-      current += "\\|";
-      i++;
-    } else if (inner[i] === "|") {
+    const ch = inner[i];
+    if (ch === "\\") {
+      current += ch;
+      slashRun++;
+    } else if (ch === "|" && slashRun % 2 === 0) {
       cells.push(current.trim());
       current = "";
+      slashRun = 0;
     } else {
-      current += inner[i];
+      current += ch;
+      slashRun = 0;
     }
   }
   cells.push(current.trim());
@@ -244,7 +255,7 @@ export type TableMutation =
 export function escapeTableCellValue(raw: string): string {
   return raw
     .replace(/\r?\n/g, "<br>")
-    .replace(/(^|[^\\])\|/g, "$1\\|")
+    .replace(/(?<!\\)\|/g, "\\|")
     .trim();
 }
 
@@ -499,6 +510,7 @@ export function applyTableMutationToText(
 
 export function insertTableCommand(view: EditorView, rows = 3, cols = 3): boolean {
   const { state } = view;
+  if (state.readOnly) return false;
   const { from, to } = state.selection.main;
   const tableText = buildEmptyTable(rows, cols);
   const prefix = from > 0 && state.doc.sliceString(from - 1, from) !== "\n" ? "\n\n" : "";
@@ -517,6 +529,7 @@ export function runTableMutation(
   mutation: TableMutation
 ): { startLine: number; targetRowIndex: number; targetColIndex: number } | null {
   const { state } = view;
+  if (state.readOnly) return null;
   const pos = state.selection.main.from;
   const line = state.doc.lineAt(pos);
   const res = applyTableMutationToText(

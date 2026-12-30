@@ -1,12 +1,20 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
-use encoding_rs::{GBK, UTF_8};
+use encoding_rs::{GBK, UTF_16BE, UTF_16LE, UTF_8};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::State;
 
 use crate::AppState;
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_OPEN_FILE_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_SCAN_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_WORKSPACE_DEPTH: usize = 32;
+const MAX_WORKSPACE_DIRS: usize = 20_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -90,22 +98,36 @@ pub fn resolve_data_dir() -> PathBuf {
     fallback
 }
 
-pub fn decode_markdown_bytes(bytes: &[u8]) -> (String, String, String) {
-    let (raw_text, encoding) = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+pub fn decode_markdown_bytes_checked(bytes: &[u8]) -> (String, String, String, bool) {
+    let (raw_text, encoding, had_lossy) = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         let (decoded, _, had_errors) = UTF_8.decode(&bytes[3..]);
         if !had_errors {
-            (decoded.into_owned(), "UTF-8-BOM".to_string())
+            (decoded.into_owned(), "UTF-8-BOM".to_string(), false)
         } else {
-            (String::from_utf8_lossy(&bytes[3..]).into_owned(), "UTF-8-BOM".to_string())
+            (
+                String::from_utf8_lossy(&bytes[3..]).into_owned(),
+                "UTF-8-BOM".to_string(),
+                true,
+            )
         }
+    } else if bytes.starts_with(&[0xFF, 0xFE]) {
+        let (decoded, had_errors) = UTF_16LE.decode_without_bom_handling(&bytes[2..]);
+        (decoded.into_owned(), "UTF-16LE".to_string(), had_errors)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        let (decoded, had_errors) = UTF_16BE.decode_without_bom_handling(&bytes[2..]);
+        (decoded.into_owned(), "UTF-16BE".to_string(), had_errors)
     } else if let Ok(utf8) = std::str::from_utf8(bytes) {
-        (utf8.to_string(), "UTF-8".to_string())
+        (utf8.to_string(), "UTF-8".to_string(), false)
     } else {
         let (decoded, _, had_errors) = GBK.decode(bytes);
         if !had_errors {
-            (decoded.into_owned(), "GBK".to_string())
+            (decoded.into_owned(), "GBK".to_string(), false)
         } else {
-            (String::from_utf8_lossy(bytes).into_owned(), "UTF-8".to_string())
+            (
+                String::from_utf8_lossy(bytes).into_owned(),
+                "UTF-8".to_string(),
+                true,
+            )
         }
     };
 
@@ -116,10 +138,19 @@ pub fn decode_markdown_bytes(bytes: &[u8]) -> (String, String, String) {
     };
 
     let normalized = raw_text.replace("\r\n", "\n").replace('\r', "\n");
-    (normalized, encoding, line_ending)
+    (normalized, encoding, line_ending, had_lossy)
 }
 
-pub fn encode_markdown_text(content: &str, encoding: &str, line_ending: &str) -> Vec<u8> {
+pub fn decode_markdown_bytes(bytes: &[u8]) -> (String, String, String) {
+    let (text, enc, eol, _) = decode_markdown_bytes_checked(bytes);
+    (text, enc, eol)
+}
+
+pub fn encode_markdown_text_checked(
+    content: &str,
+    encoding: &str,
+    line_ending: &str,
+) -> Result<Vec<u8>, String> {
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
     let formatted = if line_ending.eq_ignore_ascii_case("CRLF") {
         normalized.replace('\n', "\r\n")
@@ -131,14 +162,39 @@ pub fn encode_markdown_text(content: &str, encoding: &str, line_ending: &str) ->
         "UTF-8-BOM" => {
             let mut out = vec![0xEF, 0xBB, 0xBF];
             out.extend_from_slice(formatted.as_bytes());
-            out
+            Ok(out)
+        }
+        "UTF-16LE" => {
+            let mut out = vec![0xFF, 0xFE];
+            for u in formatted.encode_utf16() {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+            Ok(out)
+        }
+        "UTF-16BE" => {
+            let mut out = vec![0xFE, 0xFF];
+            for u in formatted.encode_utf16() {
+                out.extend_from_slice(&u.to_be_bytes());
+            }
+            Ok(out)
         }
         "GBK" => {
-            let (cow, _, _) = GBK.encode(&formatted);
-            cow.into_owned()
+            let (cow, _, had_unmappable) = GBK.encode(&formatted);
+            if had_unmappable {
+                return Err(
+                    "内容包含 GBK 无法表示的字符（如 Emoji 或特殊符号），请先切换编码为 UTF-8 后再保存"
+                        .into(),
+                );
+            }
+            Ok(cow.into_owned())
         }
-        _ => formatted.into_bytes(),
+        _ => Ok(formatted.into_bytes()),
     }
+}
+
+pub fn encode_markdown_text(content: &str, encoding: &str, line_ending: &str) -> Vec<u8> {
+    encode_markdown_text_checked(content, encoding, line_ending)
+        .unwrap_or_else(|_| content.as_bytes().to_vec())
 }
 
 #[tauri::command]
@@ -152,6 +208,17 @@ pub fn read_markdown_file(path: String, state: State<'_, AppState>) -> Result<Fi
             line_ending: "CRLF".into(),
             exists: false,
         });
+    }
+    if target.is_dir() {
+        return Err(format!("目标是目录而非文件: {path}"));
+    }
+    if let Ok(meta) = fs::metadata(&target) {
+        if meta.len() > MAX_OPEN_FILE_BYTES {
+            return Err(format!(
+                "文件过大（{} MB），超过安全读取上限（50 MB）",
+                meta.len() / (1024 * 1024)
+            ));
+        }
     }
 
     let bytes = fs::read(&target).map_err(|e| format!("无法读取文件 {path}: {e}"))?;
@@ -184,13 +251,14 @@ pub fn write_markdown_file(
         fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
     }
 
+    let bytes = encode_markdown_text_checked(&content, &encoding, &line_ending)?;
+
     if let Ok(guard) = state.watcher.lock() {
         if let Some(w) = guard.as_ref() {
             w.suppress_briefly(&target);
         }
     }
 
-    let bytes = encode_markdown_text(&content, &encoding, &line_ending);
     write_atomic(&target, &bytes).map_err(|e| format!("保存文件失败 {path}: {e}"))?;
 
     if let Ok(guard) = state.watcher.lock() {
@@ -255,7 +323,11 @@ pub fn rename_markdown_file(
     if !old_p.exists() {
         return Err(format!("原文件不存在: {old_path}"));
     }
-    if new_p.exists() {
+    let is_case_only_rename = old_p
+        .to_string_lossy()
+        .replace('/', "\\")
+        .eq_ignore_ascii_case(&new_p.to_string_lossy().replace('/', "\\"));
+    if new_p.exists() && !is_case_only_rename {
         return Err(format!("目标文件已存在: {new_path}"));
     }
     if let Some(parent) = new_p.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -264,7 +336,7 @@ pub fn rename_markdown_file(
 
     if let Ok(guard) = state.watcher.lock() {
         if let Some(w) = guard.as_ref() {
-            w.unwatch_file(&old_p);
+            w.suppress_briefly(&old_p);
             w.suppress_briefly(&new_p);
         }
     }
@@ -273,6 +345,7 @@ pub fn rename_markdown_file(
 
     if let Ok(guard) = state.watcher.lock() {
         if let Some(w) = guard.as_ref() {
+            w.unwatch_file(&old_p);
             w.watch_file(&new_p);
         }
     }
@@ -280,27 +353,62 @@ pub fn rename_markdown_file(
     Ok(new_p.to_string_lossy().into_owned())
 }
 
-fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("doc.md");
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp = parent.join(format!(".{file_name}.{ts}.tmp"));
-    fs::write(&tmp, bytes)?;
-    if let Err(rename_err) = fs::rename(&tmp, target) {
-        // Fallback if target handle is temporarily locked by cloud sync / AV scanner
-        let write_res = fs::write(target, bytes);
+pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // Follow existing symlink so atomic rename updates the link target rather than replacing the symlink itself.
+    let actual_target = if target
+        .symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf())
+    } else {
+        target.to_path_buf()
+    };
+
+    let parent = actual_target.parent().unwrap_or_else(|| Path::new("."));
+    let pid = std::process::id();
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".lm.{pid}.{seq}.tmp"));
+    if let Err(write_err) = fs::write(&tmp, bytes) {
         let _ = fs::remove_file(&tmp);
-        if write_res.is_err() {
-            return Err(rename_err);
+        return Err(write_err);
+    }
+
+    let mut last_err: Option<std::io::Error> = None;
+    for attempt in 0..3 {
+        match fs::rename(&tmp, &actual_target) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
         }
     }
-    Ok(())
+
+    let _ = fs::remove_file(&tmp);
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic rename failed")))
+}
+
+/// Validate `assets_dir` strictly as a relative subdirectory path (no drive prefix, root slash, or `..`).
+pub(crate) fn sanitize_relative_assets_dir(assets_dir: Option<&str>) -> PathBuf {
+    let raw = assets_dir.map(str::trim).unwrap_or("");
+    if raw.is_empty() {
+        return PathBuf::from("assets");
+    }
+    let mut clean = PathBuf::new();
+    for comp in Path::new(raw).components() {
+        match comp {
+            Component::Normal(seg) if !seg.is_empty() => clean.push(seg),
+            _ => return PathBuf::from("assets"),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        PathBuf::from("assets")
+    } else {
+        clean
+    }
 }
 
 fn save_image_bytes(
@@ -310,18 +418,15 @@ fn save_image_bytes(
     assets_dir: Option<String>,
 ) -> Result<String, String> {
     let sanitized = sanitize_image_filename(suggested_name.unwrap_or("image.png"));
-    let folder_name = assets_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.contains(".."))
-        .unwrap_or("assets");
+    let folder_rel = sanitize_relative_assets_dir(assets_dir.as_deref());
+    let folder_str = folder_rel.to_string_lossy().replace('\\', "/");
 
     let (target_dir, markdown_prefix) = match doc_path.as_deref().filter(|s| !s.is_empty()) {
         Some(p) => {
             let parent = Path::new(p)
                 .parent()
                 .ok_or_else(|| "无法解析文档目录".to_string())?;
-            (parent.join(folder_name), Some(folder_name.replace('\\', "/")))
+            (parent.join(&folder_rel), Some(folder_str))
         }
         None => (resolve_data_dir().join("temp_assets"), None),
     };
@@ -368,6 +473,25 @@ pub fn save_image_from_path(
     let bytes = fs::read(src).map_err(|e| format!("读取图片失败 {source_path}: {e}"))?;
     let suggested = src.file_name().and_then(|n| n.to_str());
     save_image_bytes(doc_path, suggested, &bytes, assets_dir)
+}
+
+fn is_reparse_or_symlink(entry: &fs::DirEntry) -> bool {
+    if let Ok(ft) = entry.file_type() {
+        if ft.is_symlink() {
+            return true;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn read_filtered_dir_entries(dir: &Path) -> Result<Vec<WorkspaceEntry>, String> {
@@ -420,37 +544,82 @@ pub fn list_workspace_entries(dir_path: String) -> Result<Vec<WorkspaceEntry>, S
     read_filtered_dir_entries(Path::new(&dir_path))
 }
 
-#[tauri::command]
-pub fn list_workspace_files_recursive(
-    root_path: String,
+pub(crate) fn list_workspace_files_recursive_sync(
+    root_path: &str,
     max_files: Option<usize>,
 ) -> Result<Vec<WorkspaceEntry>, String> {
-    let root = PathBuf::from(&root_path);
+    let root = PathBuf::from(root_path);
     if !root.is_dir() {
         return Err(format!("目录不存在: {root_path}"));
     }
     let limit = max_files.unwrap_or(2000).clamp(1, 10000);
-    let mut stack = vec![root.clone()];
-    let mut files: Vec<WorkspaceEntry> = Vec::new();
+    let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+    let root_canon = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    visited_dirs.insert(root_canon);
 
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = read_filtered_dir_entries(&dir) else {
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.clone(), 0)];
+    let mut files: Vec<WorkspaceEntry> = Vec::new();
+    let mut dirs_scanned = 0usize;
+
+    while let Some((dir, depth)) = stack.pop() {
+        if dirs_scanned >= MAX_WORKSPACE_DIRS {
+            break;
+        }
+        dirs_scanned += 1;
+
+        let Ok(read_dir) = fs::read_dir(&dir) else {
             continue;
         };
-        for entry in entries {
-            if entry.is_dir {
-                stack.push(PathBuf::from(entry.path));
+        for item in read_dir.flatten() {
+            let path = item.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            if is_reparse_or_symlink(&item) {
+                // Skip symlink/NTFS junction directories to prevent cycle infinite loops
+                if path.is_dir() {
+                    continue;
+                }
+            }
+            let is_dir = item.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+            if is_dir {
+                if depth >= MAX_WORKSPACE_DEPTH
+                    || matches!(name.as_str(), "node_modules" | "target" | "dist")
+                {
+                    continue;
+                }
+                let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if visited_dirs.insert(canon) {
+                    stack.push((path, depth + 1));
+                }
             } else {
-                let rel = Path::new(&entry.path)
+                let ext_ok = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| {
+                        matches!(
+                            s.to_ascii_lowercase().as_str(),
+                            "md" | "markdown" | "mdown" | "txt"
+                        )
+                    })
+                    .unwrap_or(false);
+                if !ext_ok {
+                    continue;
+                }
+                let rel = path
                     .strip_prefix(&root)
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_else(|_| entry.name.clone());
+                    .unwrap_or(name);
                 files.push(WorkspaceEntry {
                     name: rel,
-                    path: entry.path,
+                    path: path.to_string_lossy().into_owned(),
                     is_dir: false,
                 });
                 if files.len() >= limit {
+                    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
                     return Ok(files);
                 }
             }
@@ -459,6 +628,18 @@ pub fn list_workspace_files_recursive(
 
     files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Ok(files)
+}
+
+#[tauri::command]
+pub async fn list_workspace_files_recursive(
+    root_path: String,
+    max_files: Option<usize>,
+) -> Result<Vec<WorkspaceEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        list_workspace_files_recursive_sync(&root_path, max_files)
+    })
+    .await
+    .map_err(|e| format!("扫描工作区失败: {e}"))?
 }
 
 fn replace_literal(
@@ -524,30 +705,28 @@ fn replace_literal(
     (out, count)
 }
 
-#[tauri::command]
-pub fn search_workspace_text(
-    root_path: String,
-    query: String,
+pub(crate) fn search_workspace_text_sync(
+    root_path: &str,
+    query: &str,
     max_results: Option<usize>,
     case_sensitive: Option<bool>,
 ) -> Result<Vec<WorkspaceSearchHit>, String> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
+    if query.is_empty() {
         return Ok(Vec::new());
     }
     let sensitive = case_sensitive.unwrap_or(false);
     let needle = if sensitive {
-        trimmed.to_string()
+        query.to_string()
     } else {
-        trimmed.to_lowercase()
+        query.to_lowercase()
     };
     let limit = max_results.unwrap_or(200).clamp(1, 1000);
-    let files = list_workspace_files_recursive(root_path, Some(2000))?;
+    let files = list_workspace_files_recursive_sync(root_path, Some(2000))?;
     let mut hits: Vec<WorkspaceSearchHit> = Vec::new();
 
     for file in files {
         if let Ok(meta) = fs::metadata(&file.path) {
-            if meta.len() > 2 * 1024 * 1024 {
+            if meta.len() > MAX_SCAN_FILE_BYTES {
                 continue;
             }
         }
@@ -580,6 +759,20 @@ pub fn search_workspace_text(
     Ok(hits)
 }
 
+#[tauri::command]
+pub async fn search_workspace_text(
+    root_path: String,
+    query: String,
+    max_results: Option<usize>,
+    case_sensitive: Option<bool>,
+) -> Result<Vec<WorkspaceSearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        search_workspace_text_sync(&root_path, &query, max_results, case_sensitive)
+    })
+    .await
+    .map_err(|e| format!("搜索工作区失败: {e}"))?
+}
+
 pub fn replace_workspace_text_in_dir(
     root_path: &str,
     query: &str,
@@ -590,12 +783,12 @@ pub fn replace_workspace_text_in_dir(
     if query.is_empty() {
         return Ok(WorkspaceReplaceResult::default());
     }
-    let skip_set: std::collections::HashSet<String> = skip_paths
+    let skip_set: HashSet<String> = skip_paths
         .iter()
         .map(|p| p.replace('\\', "/").to_lowercase())
         .collect();
 
-    let files = list_workspace_files_recursive(root_path.to_string(), Some(2000))?;
+    let files = list_workspace_files_recursive_sync(root_path, Some(2000))?;
     let mut result = WorkspaceReplaceResult::default();
 
     for file in files {
@@ -604,19 +797,24 @@ pub fn replace_workspace_text_in_dir(
             continue;
         }
         if let Ok(meta) = fs::metadata(&file.path) {
-            if meta.len() > 2 * 1024 * 1024 {
+            if meta.len() > MAX_SCAN_FILE_BYTES {
                 continue;
             }
         }
         let Ok(bytes) = fs::read(&file.path) else {
             continue;
         };
-        let (text, encoding, line_ending) = decode_markdown_bytes(&bytes);
+        let (text, encoding, line_ending, had_lossy) = decode_markdown_bytes_checked(&bytes);
+        if had_lossy {
+            // Never overwrite a file whose encoding could not be decoded losslessly.
+            continue;
+        }
         let (updated, count) = replace_literal(&text, query, replacement, case_sensitive);
         if count == 0 {
             continue;
         }
-        let encoded = encode_markdown_text(&updated, &encoding, &line_ending);
+        let encoded = encode_markdown_text_checked(&updated, &encoding, &line_ending)
+            .map_err(|e| format!("替换文件失败 {}: {e}", file.path))?;
         write_atomic(Path::new(&file.path), &encoded)
             .map_err(|e| format!("替换文件失败 {}: {e}", file.path))?;
         result.files_modified += 1;
@@ -628,20 +826,24 @@ pub fn replace_workspace_text_in_dir(
 }
 
 #[tauri::command]
-pub fn replace_workspace_text(
+pub async fn replace_workspace_text(
     root_path: String,
     query: String,
     replacement: String,
     case_sensitive: Option<bool>,
     skip_paths: Option<Vec<String>>,
 ) -> Result<WorkspaceReplaceResult, String> {
-    replace_workspace_text_in_dir(
-        &root_path,
-        &query,
-        &replacement,
-        case_sensitive.unwrap_or(false),
-        &skip_paths.unwrap_or_default(),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        replace_workspace_text_in_dir(
+            &root_path,
+            &query,
+            &replacement,
+            case_sensitive.unwrap_or(false),
+            &skip_paths.unwrap_or_default(),
+        )
+    })
+    .await
+    .map_err(|e| format!("批量替换失败: {e}"))?
 }
 
 fn strip_note_ext(name: &str) -> &str {
@@ -752,7 +954,7 @@ pub fn find_workspace_backlinks_in_dir(
         .to_string();
     let target_rel_stem = strip_note_ext(&target_rel_path).to_string();
 
-    let files = list_workspace_files_recursive(root_path.to_string(), Some(2000))?;
+    let files = list_workspace_files_recursive_sync(root_path, Some(2000))?;
     let mut hits: Vec<WorkspaceSearchHit> = Vec::new();
 
     for file in files {
@@ -760,7 +962,7 @@ pub fn find_workspace_backlinks_in_dir(
             continue;
         }
         if let Ok(meta) = fs::metadata(&file.path) {
-            if meta.len() > 2 * 1024 * 1024 {
+            if meta.len() > MAX_SCAN_FILE_BYTES {
                 continue;
             }
         }
@@ -794,11 +996,15 @@ pub fn find_workspace_backlinks_in_dir(
 }
 
 #[tauri::command]
-pub fn find_workspace_backlinks(
+pub async fn find_workspace_backlinks(
     root_path: String,
     target_path: String,
 ) -> Result<Vec<WorkspaceSearchHit>, String> {
-    find_workspace_backlinks_in_dir(&root_path, &target_path)
+    tauri::async_runtime::spawn_blocking(move || {
+        find_workspace_backlinks_in_dir(&root_path, &target_path)
+    })
+    .await
+    .map_err(|e| format!("检索反向链接失败: {e}"))?
 }
 
 pub fn sanitize_image_filename(name: &str) -> String {
@@ -857,13 +1063,15 @@ fn drafts_dir() -> PathBuf {
     dir
 }
 
+fn sanitize_tab_id(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect()
+}
+
 #[tauri::command]
 pub fn save_draft(entry: DraftEntry) -> Result<(), String> {
-    let safe_id: String = entry
-        .tab_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .collect();
+    let safe_id = sanitize_tab_id(&entry.tab_id);
     if safe_id.is_empty() {
         return Err("无效的 tab_id".into());
     }
@@ -893,10 +1101,7 @@ pub fn load_drafts() -> Result<Vec<DraftEntry>, String> {
 
 #[tauri::command]
 pub fn clear_draft(tab_id: String) -> Result<(), String> {
-    let safe_id: String = tab_id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .collect();
+    let safe_id = sanitize_tab_id(&tab_id);
     if safe_id.is_empty() {
         return Ok(());
     }
@@ -908,8 +1113,11 @@ pub fn clear_draft(tab_id: String) -> Result<(), String> {
 }
 
 fn prune_drafts_in_dir(dir: &Path, active_tab_ids: &[String]) -> Result<usize, String> {
-    let active: std::collections::HashSet<&str> =
-        active_tab_ids.iter().map(String::as_str).collect();
+    let active: HashSet<String> = active_tab_ids
+        .iter()
+        .map(|id| sanitize_tab_id(id))
+        .filter(|id| !id.is_empty())
+        .collect();
     let mut removed = 0;
     let read_dir = fs::read_dir(dir).map_err(|e| e.to_string())?;
     for item in read_dir.flatten() {
@@ -933,27 +1141,23 @@ pub fn prune_drafts(active_tab_ids: Vec<String>) -> Result<usize, String> {
 }
 
 #[tauri::command]
-pub fn reveal_in_explorer(path: String) -> Result<(), String> {
-    let target = Path::new(&path);
+pub fn reveal_in_explorer(path: String, app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let target = PathBuf::from(&path);
     if !target.exists() {
         return Err(format!("路径不存在: {path}"));
     }
-    #[cfg(windows)]
-    {
-        let mut cmd = std::process::Command::new("explorer.exe");
-        if target.is_dir() {
-            cmd.arg(target);
-        } else {
-            cmd.args(["/select,", &path]);
-        }
-        cmd.spawn().map_err(|e| format!("打开资源管理器失败: {e}"))?;
-        return Ok(());
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = target;
-        Err("仅支持 Windows 资源管理器定位".into())
-    }
+    let abs = if target.is_absolute() {
+        target
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(target)
+    };
+    let normalized = crate::cli::strip_extended_path_prefix(crate::cli::normalize_lexical(&abs));
+    app.opener()
+        .reveal_item_in_dir(&normalized)
+        .map_err(|e| format!("打开资源管理器失败: {e}"))
 }
 
 #[tauri::command]
@@ -969,33 +1173,68 @@ pub fn create_workspace_folder(dir_path: String) -> Result<String, String> {
     Ok(p.to_string_lossy().into_owned())
 }
 
-fn move_path_to_trash_impl(target: &Path) -> Result<(), String> {
-    if !target.exists() {
+pub(crate) fn move_path_to_trash_impl(target: &Path) -> Result<(), String> {
+    // Use symlink_metadata so broken symlinks can still be trashed without following into targets.
+    if fs::symlink_metadata(target).is_err() {
         return Err(format!("路径不存在: {}", target.display()));
     }
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
+        use windows::core::HSTRING;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+        };
         use windows::Win32::UI::Shell::{
-            SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
-            FO_DELETE, SHFILEOPSTRUCTW,
+            FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+            FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
+            FOF_NOERRORUI, FOF_SILENT,
         };
 
-        let canonical = dunce_like_strip(fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf()));
-        let mut wide: Vec<u16> = canonical.as_os_str().encode_wide().collect();
-        // SHFileOperationW requires double-NUL terminated string list
-        wide.push(0);
-        wide.push(0);
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
 
-        let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
-        op.wFunc = FO_DELETE;
-        op.pFrom = PCWSTR(wide.as_ptr());
-        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16;
+        // Normalize lexically without canonicalize() so symlinks themselves (never their targets) are deleted.
+        let abs = if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(target)
+        };
+        let normalized = crate::cli::strip_extended_path_prefix(crate::cli::normalize_lexical(&abs));
+        let win_str = normalized.to_string_lossy().replace('/', "\\");
 
-        let ret = unsafe { SHFileOperationW(&mut op) };
-        if ret != 0 || op.fAnyOperationsAborted.as_bool() {
-            return Err(format!("移入回收站失败 (code: {ret})"));
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _com_guard = ComGuard(hr.is_ok());
+
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)
+                .map_err(|e| format!("初始化系统回收站失败: {e}"))?;
+            let flags = FOF_ALLOWUNDO
+                | FOF_NOCONFIRMATION
+                | FOF_SILENT
+                | FOF_NOERRORUI
+                | FOFX_ADDUNDORECORD
+                | FOFX_RECYCLEONDELETE;
+            op.SetOperationFlags(flags)
+                .map_err(|e| format!("配置回收站选项失败: {e}"))?;
+
+            let wide = HSTRING::from(win_str.as_str());
+            let item: IShellItem = SHCreateItemFromParsingName(&wide, None)
+                .map_err(|e| format!("解析待删除路径失败: {e}"))?;
+            op.DeleteItem(&item, None)
+                .map_err(|e| format!("加入回收站队列失败: {e}"))?;
+            op.PerformOperations()
+                .map_err(|e| format!("移入回收站失败（该磁盘或网络共享可能不支持回收站）: {e}"))?;
+            if op.GetAnyOperationsAborted().map(|b| b.as_bool()).unwrap_or(false) {
+                return Err("移入回收站被取消（该磁盘可能不支持回收站）".into());
+            }
         }
         return Ok(());
     }
@@ -1009,30 +1248,34 @@ fn move_path_to_trash_impl(target: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(windows)]
-fn dunce_like_strip(p: PathBuf) -> PathBuf {
-    let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        if let Some(unc) = rest.strip_prefix(r"UNC\") {
-            return PathBuf::from(format!(r"\\{unc}"));
-        }
-        return PathBuf::from(rest);
-    }
-    p
-}
-
 #[tauri::command]
-pub fn move_to_trash(path: String, state: State<'_, AppState>) -> Result<(), String> {
-    let target = Path::new(&path);
-    if let Ok(guard) = state.watcher.lock() {
-        if let Some(w) = guard.as_ref() {
-            w.unwatch_file(target);
+pub async fn move_to_trash(path: String, state: State<'_, AppState>) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    let was_dir = target.is_dir();
+    if was_dir {
+        if let Ok(guard) = state.watcher.lock() {
+            if let Some(w) = guard.as_ref() {
+                w.unwatch_under_dir(&target);
+            }
         }
     }
-    move_path_to_trash_impl(target)
+
+    let trash_target = target.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || move_path_to_trash_impl(&trash_target))
+        .await
+        .map_err(|e| format!("执行回收站删除失败: {e}"))?;
+
+    if res.is_ok() && !was_dir {
+        if let Ok(guard) = state.watcher.lock() {
+            if let Some(w) = guard.as_ref() {
+                w.unwatch_file(&target);
+            }
+        }
+    }
+    res
 }
 
-fn is_image_ext(path: &Path) -> bool {
+pub(crate) fn is_image_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|s| {
@@ -1044,9 +1287,36 @@ fn is_image_ext(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn percent_decode_bytes(s: &str) -> String {
+    let mut bytes = Vec::with_capacity(s.len());
+    let raw = s.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let (Some(h), Some(l)) = (hex_val(raw[i + 1]), hex_val(raw[i + 2])) {
+                bytes.push((h << 4) | l);
+                i += 3;
+                continue;
+            }
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn cleanup_unused_images_in_dir(
     target_dir: &Path,
-    reference_corpus_lower: &str,
+    reference_corpus: &str,
     dry_run: bool,
     use_trash: bool,
 ) -> Result<ImageCleanupResult, String> {
@@ -1059,6 +1329,9 @@ fn cleanup_unused_images_in_dir(
             moved_count: 0,
         });
     }
+
+    let corpus_lower = reference_corpus.to_lowercase();
+    let corpus_decoded_lower = percent_decode_bytes(reference_corpus).to_lowercase();
 
     let mut unused_paths: Vec<PathBuf> = Vec::new();
     let mut unused_names: Vec<String> = Vec::new();
@@ -1073,10 +1346,11 @@ fn cleanup_unused_images_in_dir(
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let lower = name.to_ascii_lowercase();
+        let lower = name.to_lowercase();
         let encoded_space = lower.replace(' ', "%20");
-        if reference_corpus_lower.contains(&lower)
-            || reference_corpus_lower.contains(&encoded_space)
+        if corpus_lower.contains(&lower)
+            || corpus_lower.contains(&encoded_space)
+            || corpus_decoded_lower.contains(&lower)
         {
             continue;
         }
@@ -1109,18 +1383,13 @@ fn cleanup_unused_images_in_dir(
     })
 }
 
-#[tauri::command]
-pub fn cleanup_unused_images(
+pub(crate) fn cleanup_unused_images_sync(
     doc_path: Option<String>,
     assets_dir: Option<String>,
     open_contents: Vec<String>,
     dry_run: bool,
 ) -> Result<ImageCleanupResult, String> {
-    let folder_name = assets_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.contains(".."))
-        .unwrap_or("assets");
+    let folder_rel = sanitize_relative_assets_dir(assets_dir.as_deref());
 
     let mut corpus = String::new();
     for text in &open_contents {
@@ -1141,9 +1410,19 @@ pub fn cleanup_unused_images(
                         let is_md = sp
                             .extension()
                             .and_then(|e| e.to_str())
-                            .map(|s| matches!(s.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdown" | "txt"))
+                            .map(|s| {
+                                matches!(
+                                    s.to_ascii_lowercase().as_str(),
+                                    "md" | "markdown" | "mdown" | "txt"
+                                )
+                            })
                             .unwrap_or(false);
                         if is_md {
+                            if let Ok(meta) = fs::metadata(&sp) {
+                                if meta.len() > MAX_SCAN_FILE_BYTES {
+                                    continue;
+                                }
+                            }
                             if let Ok(bytes) = fs::read(&sp) {
                                 let (decoded, _, _) = decode_markdown_bytes(&bytes);
                                 corpus.push_str(&decoded);
@@ -1153,7 +1432,7 @@ pub fn cleanup_unused_images(
                     }
                 }
             }
-            parent.join(folder_name)
+            parent.join(&folder_rel)
         }
         None => {
             // Preserve images still referenced by saved hot-exit drafts.
@@ -1174,7 +1453,21 @@ pub fn cleanup_unused_images(
         }
     };
 
-    cleanup_unused_images_in_dir(&target_dir, &corpus.to_ascii_lowercase(), dry_run, true)
+    cleanup_unused_images_in_dir(&target_dir, &corpus, dry_run, true)
+}
+
+#[tauri::command]
+pub async fn cleanup_unused_images(
+    doc_path: Option<String>,
+    assets_dir: Option<String>,
+    open_contents: Vec<String>,
+    dry_run: bool,
+) -> Result<ImageCleanupResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        cleanup_unused_images_sync(doc_path, assets_dir, open_contents, dry_run)
+    })
+    .await
+    .map_err(|e| format!("清理未引用图片失败: {e}"))?
 }
 
 #[cfg(test)]
@@ -1267,12 +1560,12 @@ mod tests {
 
         fs::write(dir.join("sub").join("nested.md"), "Line one\nFind Me Here\nLine three").unwrap();
         let rec_files =
-            list_workspace_files_recursive(dir.to_string_lossy().into_owned(), None).unwrap();
+            list_workspace_files_recursive_sync(&dir.to_string_lossy(), None).unwrap();
         let rels: Vec<&str> = rec_files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(rels, vec!["a.txt", "b.md", "sub/nested.md"]);
 
         let hits =
-            search_workspace_text(dir.to_string_lossy().into_owned(), "find me".into(), None, None)
+            search_workspace_text_sync(&dir.to_string_lossy(), "find me", None, None)
                 .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].rel_path, "sub/nested.md");
@@ -1362,6 +1655,47 @@ mod tests {
         let rels: Vec<&str> = hits.iter().map(|h| h.rel_path.as_str()).collect();
         assert!(rels.contains(&"index.md"));
         assert!(rels.contains(&"docs/guide.md"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handles_utf16_rejects_unmappable_gbk_and_validates_assets_dir() {
+        // UTF-16 LE BOM round-trip
+        let sample = "# 标题\nHello";
+        let utf16_bytes = encode_markdown_text_checked(sample, "UTF-16LE", "CRLF").unwrap();
+        assert!(utf16_bytes.starts_with(&[0xFF, 0xFE]));
+        let (decoded, enc, eol, lossy) = decode_markdown_bytes_checked(&utf16_bytes);
+        assert_eq!(decoded, sample);
+        assert_eq!(enc, "UTF-16LE");
+        assert_eq!(eol, "CRLF");
+        assert!(!lossy);
+
+        // Unmappable GBK character (Emoji) must error instead of emitting `&#128640;`
+        let gbk_err = encode_markdown_text_checked("Rocket 🚀", "GBK", "LF");
+        assert!(gbk_err.is_err());
+
+        // Absolute / rooted / traversal assets_dir values must fall back to "assets"
+        assert_eq!(sanitize_relative_assets_dir(Some(r"C:\Users\victim\Pictures")), PathBuf::from("assets"));
+        assert_eq!(sanitize_relative_assets_dir(Some(r"\Images")), PathBuf::from("assets"));
+        assert_eq!(sanitize_relative_assets_dir(Some(r"\\server\share")), PathBuf::from("assets"));
+        assert_eq!(sanitize_relative_assets_dir(Some("../escape")), PathBuf::from("assets"));
+        assert_eq!(sanitize_relative_assets_dir(Some("img/sub")), PathBuf::from("img").join("sub"));
+
+        // Percent-encoded non-ASCII image filenames must NOT be flagged unused during cleanup
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("litemark_cleanup_utf8_{unique}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("截图.png"), b"PNG").unwrap();
+        fs::write(dir.join("unused.png"), b"PNG").unwrap();
+        let res = cleanup_unused_images_in_dir(
+            &dir,
+            "![shot](assets/%E6%88%AA%E5%9B%BE.png)",
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(res.files, vec!["unused.png"]);
 
         let _ = fs::remove_dir_all(&dir);
     }

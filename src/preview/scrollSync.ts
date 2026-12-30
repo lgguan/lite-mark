@@ -62,26 +62,30 @@ export class ScrollSynchronizer {
 
     const paneRect = this.previewPane.getBoundingClientRect();
     const scrollTop = this.previewPane.scrollTop;
+    const maxScroll = Math.max(0, this.previewPane.scrollHeight - this.previewPane.clientHeight);
     const elements = this.previewContent.querySelectorAll<HTMLElement>("[data-line-start]");
     const anchors: LineAnchor[] = [{ line: 0, top: 0 }];
 
     elements.forEach((el) => {
-      const closedDetails = el.closest("details:not([open])");
-      if (closedDetails && closedDetails !== el) return;
       const lineStr = el.getAttribute("data-line-start");
       if (!lineStr) return;
       const line = parseInt(lineStr, 10);
       if (Number.isNaN(line)) return;
-      const rect = el.getBoundingClientRect();
-      const top = rect.top - paneRect.top + scrollTop;
       const prev = anchors[anchors.length - 1];
-      if (line > prev.line && top >= prev.top) {
+      if (line <= prev.line) return;
+      const closedDetails = el.closest("details:not([open])");
+      if (closedDetails && closedDetails !== el) return;
+      const rect = el.getBoundingClientRect();
+      const top = Math.min(maxScroll, Math.max(0, rect.top - paneRect.top + scrollTop));
+      if (top >= prev.top) {
         anchors.push({ line, top });
       }
     });
 
-    const maxScroll = Math.max(0, this.previewPane.scrollHeight - this.previewPane.clientHeight);
-    anchors.push({ line: totalLines, top: maxScroll });
+    const last = anchors[anchors.length - 1];
+    if (last.line < totalLines || last.top < maxScroll) {
+      anchors.push({ line: totalLines, top: maxScroll });
+    }
     this.cachedAnchors = anchors;
     this.cachedDocLines = totalLines;
     return anchors;
@@ -97,8 +101,9 @@ export class ScrollSynchronizer {
     const topBlock = this.editorView.lineBlockAtHeight(scroller.scrollTop);
     const topLine = this.editorView.state.doc.lineAt(topBlock.from).number - 1;
     const anchors = this.collectAnchors();
+    const last = anchors[anchors.length - 1];
 
-    let targetTop = 0;
+    let targetTop = topLine >= last.line ? last.top : 0;
     for (let i = 0; i < anchors.length - 1; i++) {
       const a = anchors[i];
       const b = anchors[i + 1];
@@ -122,8 +127,9 @@ export class ScrollSynchronizer {
 
     const scrollTop = this.previewPane.scrollTop;
     const anchors = this.collectAnchors();
+    const last = anchors[anchors.length - 1];
 
-    let targetLine = 0;
+    let targetLine = scrollTop >= last.top ? last.line : 0;
     for (let i = 0; i < anchors.length - 1; i++) {
       const a = anchors[i];
       const b = anchors[i + 1];
@@ -164,6 +170,7 @@ export class ScrollSynchronizer {
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(() => this.invalidateAnchors());
       ro.observe(this.previewContent);
+      ro.observe(this.previewPane);
     }
     this.previewContent.addEventListener("toggle", () => this.invalidateAnchors(), true);
     this.previewContent.addEventListener("load", () => this.invalidateAnchors(), true);

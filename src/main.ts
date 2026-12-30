@@ -37,7 +37,6 @@ import {
 import { TableMutation, insertTableCommand, runTableMutation } from "./editor/tableCommands";
 import { extractTocHeadings, generateStaticMarkdownToc } from "./preview/markdownEngine";
 import {
-  TocHeadingItem,
   PreviewRenderer,
   formatMarkdownImageSnippet,
   getThemeStylesCss,
@@ -62,14 +61,17 @@ import {
   ViewMode,
   extractFileName,
   loadRecentFiles,
+  normalizePathKey,
   pushRecentFile,
 } from "./state/tabStore";
 import { CommandPaletteController, QuickOpenEntry } from "./ui/commandPalette";
+import { showSaveConfirmModal } from "./ui/confirmModal";
 import { ContextMenuController, ContextMenuEntry } from "./ui/contextMenu";
 import { CompareController } from "./ui/compareManager";
 import { ExportModalsController } from "./ui/exportModals";
 import { NoteNavigationController } from "./ui/noteNavigation";
 import { SettingsModalController } from "./ui/settingsModal";
+import { TocOutlineController } from "./ui/tocOutlineController";
 import { WorkspaceEntry, WorkspaceSidebarController } from "./ui/workspaceSidebar";
 
 interface ImageCleanupResult {
@@ -132,6 +134,7 @@ class LiteMarkApp {
   private settingsModal!: SettingsModalController;
   private session!: SessionController;
   private nav!: NoteNavigationController;
+  private tocOutline!: TocOutlineController;
 
   // Dual-file compare mode state
   private compare!: CompareController;
@@ -144,13 +147,9 @@ class LiteMarkApp {
 
   private previewTimer: number | null = null;
   private wysiwygTocRaf: number | null = null;
+  private previewTocRaf: number | null = null;
+  private statsTimer: number | null = null;
   private i18nInitialized = false;
-  private lightboxScale = 1;
-  private lightboxBaseWidth = 680;
-  private lightboxSvgMarkup = "";
-
-  private currentHeadings: TocHeadingItem[] = [];
-  private collapsedHeadingIndexes = new Set<number>();
 
   private contextMenu = new ContextMenuController();
   private ws!: WorkspaceSidebarController;
@@ -159,10 +158,12 @@ class LiteMarkApp {
   private themeHljsStyleEl!: HTMLStyleElement;
   private cursorPos = { line: 1, col: 1 };
   private selectionStats = { chars: 0, lines: 0 };
-  private tocFilterQuery = "";
   private autoSaveTimers = new Map<string, number>();
+  private inFlightOpens = new Map<string, Promise<TabDoc | null>>();
+  private saveQueues = new Map<string, Promise<boolean>>();
   private zoomSaveTimer: number | null = null;
   private zoomToastTimer: number | null = null;
+  private zoomToastHovered = false;
   private elZoomToast = document.getElementById("zoom-toast")!;
 
   private elTabsContainer = document.getElementById("tabs-container")!;
@@ -183,7 +184,6 @@ class LiteMarkApp {
 
   private elTocSidebar = document.getElementById("toc-sidebar")!;
   private elTocFilter = document.getElementById("toc-filter") as HTMLInputElement;
-  private elTocList = document.getElementById("toc-list")!;
   private elBtnTocToggle = document.getElementById("btn-toc-toggle")!;
 
   private elFloatingBar = document.getElementById("floating-toolbar")!;
@@ -201,11 +201,6 @@ class LiteMarkApp {
 
   private elRecentOverlay = document.getElementById("recent-overlay")!;
   private elRecentList = document.getElementById("recent-list")!;
-
-  private elLightbox = document.getElementById("lightbox")!;
-  private elLightboxImg = document.getElementById("lightbox-img") as HTMLImageElement;
-  private elLightboxControls = document.getElementById("lightbox-controls")!;
-  private elLightboxSvgStage = document.getElementById("lightbox-svg-stage")!;
 
   private getTabText(tab: TabDoc): string {
     return tab.id === this.mountedTabId || (this.compare?.active && this.compare.rightMode === "editor" && tab.id === this.compare.mountedTabId)
@@ -241,6 +236,15 @@ class LiteMarkApp {
   public async init(): Promise<void> {
     this.injectThemeStyles();
 
+    this.tocOutline = new TocOutlineController({
+      contextMenu: this.contextMenu,
+      isWysiwygActive: () => !this.compare?.active && this.store.getActiveTab()?.viewMode === "wysiwyg",
+      getCursorLine: () => this.cursorPos.line,
+      jumpToEditorLine: (line) => this.editor.jumpToLine(line),
+      scrollToPreviewAnchor: (id) => this.preview.scrollToAnchor(id),
+      recordNavPosition: () => this.nav?.recordCurrentPosition(),
+    });
+
     this.editor = new EditorManager(this.elEditorPane, "", this.getEditorAppearance(), {
       onDocChanged: (state, text) => {
         if (this.isSwappingTab || !this.mountedTabId) return;
@@ -253,7 +257,7 @@ class LiteMarkApp {
           this.renderTabBar();
           this.updateWindowTitle();
         }
-        this.updateStats(text);
+        this.scheduleStatsUpdate();
         this.schedulePreviewRender();
         this.scheduleDraftSave(tab);
         this.scheduleAutoSave(tab);
@@ -274,10 +278,10 @@ class LiteMarkApp {
         this.elStatusCursor.textContent = t("status.cursor", { line, col });
         if (this.selectionStats.chars !== selChars || this.selectionStats.lines !== selLines) {
           this.selectionStats = { chars: selChars, lines: selLines };
-          this.updateStats(this.editor.view.state.doc.toString());
+          this.scheduleStatsUpdate(true);
         }
         if (!this.compare.active && this.store.getActiveTab()?.viewMode === "wysiwyg") {
-          this.updateActiveTocItem();
+          this.tocOutline.updateActiveItem();
         }
       },
       onPasteImage: (fileName, dataUrl) => {
@@ -290,10 +294,10 @@ class LiteMarkApp {
         void this.nav.handleOpenLink(href);
       },
       onOpenImageLightbox: (src) => {
-        this.openImageLightbox(src);
+        this.tocOutline.openImageLightbox(src);
       },
       onOpenMermaidLightbox: (svg) => {
-        this.openMermaidLightbox(svg);
+        this.tocOutline.openMermaidLightbox(svg);
       },
       onExecuteCommand: (cmdId) => {
         void this.executeCommand(cmdId);
@@ -318,10 +322,10 @@ class LiteMarkApp {
         this.editor.toggleTaskAtLine(lineZeroBased, checked);
       },
       onOpenImageLightbox: (src) => {
-        this.openImageLightbox(src);
+        this.tocOutline.openImageLightbox(src);
       },
       onOpenMermaidLightbox: (svg) => {
-        this.openMermaidLightbox(svg);
+        this.tocOutline.openMermaidLightbox(svg);
       },
       onOpenLink: (href) => {
         void this.nav.handleOpenLink(href);
@@ -330,9 +334,7 @@ class LiteMarkApp {
         this.sync.suppressBriefly(500);
       },
       onHeadingsUpdated: (headings) => {
-        this.currentHeadings = headings;
-        this.collapsedHeadingIndexes.clear();
-        this.renderTocOutline();
+        this.tocOutline.setHeadings(headings, true);
       },
     });
 
@@ -352,6 +354,7 @@ class LiteMarkApp {
             this.renderTabBar();
           }
           this.scheduleDraftSave(rTab);
+          this.scheduleAutoSave(rTab);
           if (this.compare.active) {
             this.compare.scheduleDiffUpdate();
           }
@@ -365,8 +368,13 @@ class LiteMarkApp {
     this.comparePreview = new PreviewRenderer(this.elComparePreviewContent, {
       onToggleTaskLine: () => {},
       onOpenImageLightbox: (src) => {
-        this.elLightboxImg.src = src;
-        this.elLightbox.classList.remove("hidden");
+        this.tocOutline.openImageLightbox(src);
+      },
+      onOpenMermaidLightbox: (svg) => {
+        this.tocOutline.openMermaidLightbox(svg);
+      },
+      onOpenLink: (href) => {
+        void this.nav.handleOpenLink(href);
       },
     });
 
@@ -555,7 +563,7 @@ class LiteMarkApp {
       getMountedTabId: () => this.mountedTabId,
       getWorkspaceDir: () => this.ws.dir,
       getCurrentCursorLine: () => this.cursorPos.line,
-      getCurrentHeadings: () => this.currentHeadings,
+      getCurrentHeadings: () => this.tocOutline.headings,
       getTabText: (tab) => this.getTabText(tab),
       getDefaults: () => ({
         encoding: this.settings.defaultEncoding,
@@ -570,6 +578,11 @@ class LiteMarkApp {
         this.renderTabBar();
         this.updateWindowTitle();
       },
+      getCompareEditor: () => ({
+        mountedTabId: this.compare?.active && this.compare.rightMode === "editor" ? this.compare.mountedTabId : null,
+        editor: this.compareEditor,
+      }),
+      flushActiveTableCell: () => flushActiveTableCell(this.editor.view),
     });
 
     this.applySettingsToRuntime();
@@ -636,23 +649,36 @@ class LiteMarkApp {
       }
       this.autoSaveTimers.clear();
     }
+    const rightTab =
+      this.compare?.active && this.compare.mountedTabId
+        ? this.store.tabs.find((t) => t.id === this.compare.mountedTabId)
+        : null;
     this.editor.applyAppearance(this.getEditorAppearance());
     this.compareEditor.applyAppearance(
-      this.getEditorAppearance({ viewMode: "editor", docPath: null })
+      this.getEditorAppearance({
+        viewMode: "editor",
+        docPath: rightTab?.filePath ?? null,
+        readOnly: Boolean(rightTab?.readOnly),
+      })
     );
 
     const active = this.store.getActiveTab();
     if (active) {
-      void this.preview
-        .render(this.getTabText(active), active.filePath, this.activeTheme)
-        .then(() => this.sync.invalidateAnchors());
+      const previewVisible =
+        (this.compare?.active && this.compare.leftMode === "preview") ||
+        (!this.compare?.active && (active.viewMode === "split" || active.viewMode === "preview"));
+      if (previewVisible) {
+        void this.preview
+          .render(this.getTabText(active), active.filePath, this.activeTheme)
+          .then(() => this.sync.invalidateAnchors());
+      }
       if (localeChanged) {
         this.updateStatusBar(active);
         this.updateStats(this.getTabText(active));
         this.elStatusCursor.textContent = t("status.cursor", this.cursorPos);
         this.updateExternalBanner(active);
         this.renderTabBar();
-        this.renderTocOutline();
+        this.tocOutline.render(true);
       }
     } else if (localeChanged) {
       this.elStatusCursor.textContent = t("status.cursor", this.cursorPos);
@@ -719,10 +745,8 @@ class LiteMarkApp {
     this.editor.applyAppearance(this.getEditorAppearance());
     window.requestAnimationFrame(() => this.editor.view.requestMeasure());
     if (mode === "wysiwyg" && !this.compare?.active) {
-      this.currentHeadings = extractTocHeadings(this.editor.view.state.doc.toString());
-      this.collapsedHeadingIndexes.clear();
-      this.renderTocOutline();
-    } else if ((mode === "split" || mode === "preview") && !this.compare?.active) {
+      this.tocOutline.setHeadings(extractTocHeadings(this.editor.view.state.doc.toString()), true);
+    } else if (mode === "split" || mode === "preview") {
       this.schedulePreviewRender();
     }
     this.applyTocVisibility();
@@ -788,6 +812,15 @@ class LiteMarkApp {
   }
 
   private activateTab(tabId: string): void {
+    // Clicking the already-active tab must not swap in a stale editorState or tear down tab DOM before dblclick.
+    if (tabId === this.mountedTabId && tabId === this.store.activeTabId) {
+      const cur = this.store.getActiveTab();
+      if (cur && cur.viewMode !== "preview" && !this.renamingTabId) {
+        this.editor.view.focus();
+      }
+      return;
+    }
+
     flushActiveTableCell(this.editor.view);
     if (this.mountedTabId && this.mountedTabId !== tabId) {
       const prevMounted = this.store.tabs.find((t) => t.id === this.mountedTabId);
@@ -826,7 +859,7 @@ class LiteMarkApp {
     }
 
     this.renderTabBar();
-    this.ws.render();
+    this.ws.updateActiveHighlight();
     this.updateStatusBar(next);
     this.updateWindowTitle();
     this.updateExternalBanner(next);
@@ -839,7 +872,7 @@ class LiteMarkApp {
         if (this.store.activeTabId === next.id) {
           this.sync.suppressBriefly(300);
           this.elPreviewPane.scrollTop = next.scrollTop;
-          this.updateActiveTocItem();
+          this.tocOutline.updateActiveItem();
         }
       });
     }
@@ -876,63 +909,105 @@ class LiteMarkApp {
       return existing;
     }
 
-    try {
-      const res = await invoke<FileReadResult>("read_markdown_file", { path: filePath });
-      const targetView = options?.previewOnly
-        ? "preview"
-        : options?.explicitViewMode ?? this.settings.defaultOpenViewMode;
-
-      const tab = this.createTab({
-        title: extractFileName(res.path),
-        filePath: res.path,
-        content: res.content,
-        savedContent: res.content,
-        encoding: res.encoding,
-        lineEnding: res.lineEnding,
-        viewMode: targetView,
-        isDirty: !res.exists,
-        scrollTop: options?.scrollTop ?? 0,
-      });
-
-      // Replace single pristine empty untitled tab when opening first file interactively
-      if (!options?.skipActivate && this.store.tabs.length === 2) {
-        const first = this.store.tabs[0];
-        const firstText = this.getTabText(first);
-        if (!first.filePath && !first.isDirty && firstText.length === 0) {
-          if (this.mountedTabId === first.id) {
-            this.mountedTabId = null;
-          }
-          this.store.removeTab(first.id);
-        }
+    const openKey = normalizePathKey(filePath);
+    const pending = this.inFlightOpens.get(openKey);
+    if (pending) {
+      const opened = await pending;
+      if (opened && !options?.skipActivate) {
+        this.activateTab(opened.id);
+        if (options?.line) this.editor.jumpToLine(options.line);
       }
-
-      if (res.exists) {
-        pushRecentFile(res.path);
-      }
-      if (!options?.skipActivate) {
-        this.activateTab(tab.id);
-        if (options?.line) {
-          this.editor.jumpToLine(options.line);
-        }
-      } else {
-        this.persistSession();
-      }
-      return tab;
-    } catch (err) {
-      if (!options?.skipActivate) {
-        await message(t("dialog.openFail", { err: String(err) }), {
-          title: "LiteMark",
-          kind: "error",
-        });
-      }
-      return null;
+      return opened;
     }
+
+    const task = (async (): Promise<TabDoc | null> => {
+      try {
+        const res = await invoke<FileReadResult>("read_markdown_file", { path: filePath });
+        const alreadyOpened = this.store.findByPath(res.path);
+        if (alreadyOpened) {
+          if (!options?.skipActivate) {
+            this.activateTab(alreadyOpened.id);
+            if (options?.line) this.editor.jumpToLine(options.line);
+          }
+          return alreadyOpened;
+        }
+        const targetView = options?.previewOnly
+          ? "preview"
+          : options?.explicitViewMode ?? this.settings.defaultOpenViewMode;
+
+        const tab = this.createTab({
+          title: extractFileName(res.path),
+          filePath: res.path,
+          content: res.content,
+          savedContent: res.content,
+          encoding: res.encoding,
+          lineEnding: res.lineEnding,
+          viewMode: targetView,
+          isDirty: !res.exists,
+          scrollTop: options?.scrollTop ?? 0,
+        });
+
+        // Replace single pristine empty untitled tab when opening first file interactively
+        if (!options?.skipActivate && this.store.tabs.length === 2) {
+          const first = this.store.tabs[0];
+          const firstText = this.getTabText(first);
+          if (!first.filePath && !first.isDirty && firstText.length === 0) {
+            if (this.mountedTabId === first.id) {
+              this.mountedTabId = null;
+            }
+            this.store.removeTab(first.id);
+          }
+        }
+
+        if (res.exists) {
+          pushRecentFile(res.path);
+        }
+        if (!options?.skipActivate) {
+          this.activateTab(tab.id);
+          if (options?.line) {
+            this.editor.jumpToLine(options.line);
+          }
+        } else {
+          this.persistSession();
+        }
+        return tab;
+      } catch (err) {
+        if (!options?.skipActivate) {
+          await message(t("dialog.openFail", { err: String(err) }), {
+            title: "LiteMark",
+            kind: "error",
+          });
+        }
+        return null;
+      } finally {
+        this.inFlightOpens.delete(openKey);
+      }
+    })();
+
+    this.inFlightOpens.set(openKey, task);
+    return task;
   }
 
   private async saveTab(tab: TabDoc, saveAs = false): Promise<boolean> {
+    const prevQueue = this.saveQueues.get(tab.id) ?? Promise.resolve(true);
+    const run = prevQueue
+      .catch(() => false)
+      .then(() => this.saveTabUnlocked(tab, saveAs));
+    this.saveQueues.set(tab.id, run);
+    try {
+      return await run;
+    } finally {
+      if (this.saveQueues.get(tab.id) === run) {
+        this.saveQueues.delete(tab.id);
+      }
+    }
+  }
+
+  private async saveTabUnlocked(tab: TabDoc, saveAs: boolean): Promise<boolean> {
     if (tab.id === this.mountedTabId) {
       flushActiveTableCell(this.editor.view);
     }
+    const prevPath = tab.filePath;
     let targetPath = tab.filePath;
     if (!targetPath || saveAs) {
       const picked = await saveDialog({
@@ -957,18 +1032,38 @@ class LiteMarkApp {
         encoding: tab.encoding,
         lineEnding: tab.lineEnding,
       });
+      const pathChanged = Boolean(prevPath && normalizePathKey(prevPath) !== normalizePathKey(targetPath));
+      if (pathChanged && prevPath) {
+        void invoke("unwatch_markdown_file", { path: prevPath });
+      }
       tab.filePath = targetPath;
       tab.title = extractFileName(targetPath);
       tab.savedContent = content;
-      tab.isDirty = false;
       tab.externalModified = false;
-      this.cancelAutoSaveTimer(tab.id);
+      tab.externalRemoved = false;
+
+      // Preserve dirty state & re-schedule draft/auto-save if user kept typing while write was in flight.
+      const latest = this.getTabText(tab);
+      const stillDirty = latest !== content;
+      tab.isDirty = stillDirty;
+      if (stillDirty) {
+        this.scheduleDraftSave(tab);
+        this.scheduleAutoSave(tab);
+      } else {
+        this.cancelAutoSaveTimer(tab.id);
+        void invoke("clear_draft", { tabId: tab.id });
+      }
+
       pushRecentFile(targetPath);
-      void invoke("clear_draft", { tabId: tab.id });
       this.renderTabBar();
-      this.updateStatusBar(tab);
-      this.updateWindowTitle();
-      this.updateExternalBanner(tab);
+      if (tab.id === this.store.activeTabId) {
+        if (pathChanged || !prevPath) {
+          this.editor.applyAppearance(this.getEditorAppearance());
+        }
+        this.updateStatusBar(tab);
+        this.updateWindowTitle();
+        this.updateExternalBanner(tab);
+      }
       if (this.compare.active) this.compare.populateSelects();
       this.ws.refreshForPath(targetPath);
       this.nav?.scheduleBacklinksRefresh(false);
@@ -987,16 +1082,19 @@ class LiteMarkApp {
     const tab = this.store.tabs.find((t) => t.id === tabId);
     if (!tab) return;
 
+    if (tab.id === this.mountedTabId) {
+      flushActiveTableCell(this.editor.view);
+    }
+
     if (tab.isDirty && !skipDirtyConfirm) {
       const text = this.getTabText(tab);
       if (tab.filePath || text.trim().length > 0) {
-        const shouldSave = await confirm(t("dialog.closeConfirm", { title: tab.title }), {
-          title: "LiteMark",
-          kind: "warning",
-          okLabel: t("dialog.saveAndClose"),
-          cancelLabel: t("dialog.discard"),
+        const choice = await showSaveConfirmModal({
+          messageText: t("dialog.closeConfirm", { title: tab.title }),
+          saveLabel: t("dialog.saveAndClose"),
         });
-        if (shouldSave) {
+        if (choice === "cancel") return;
+        if (choice === "save") {
           const ok = await this.saveTab(tab, false);
           if (!ok) return;
         }
@@ -1123,11 +1221,12 @@ class LiteMarkApp {
 
     try {
       const actualPath = await invoke<string>("rename_markdown_file", { oldPath, newPath });
-      const normOld = oldPath.replace(/\\/g, "/").toLowerCase();
+      const normOld = normalizePathKey(oldPath);
       for (const tab of this.store.tabs) {
-        if (tab.filePath && tab.filePath.replace(/\\/g, "/").toLowerCase() === normOld) {
+        if (tab.filePath && normalizePathKey(tab.filePath) === normOld) {
           tab.filePath = actualPath;
           tab.title = extractFileName(actualPath);
+          if (tab.isDirty) this.scheduleDraftSave(tab);
         }
       }
       pushRecentFile(actualPath);
@@ -1142,6 +1241,7 @@ class LiteMarkApp {
       }
       this.ws.refreshForPath(oldPath);
       this.ws.refreshForPath(actualPath);
+      void this.nav.refreshWorkspaceFileIndex(true);
       this.persistSession();
       return actualPath;
     } catch (err) {
@@ -1221,13 +1321,26 @@ class LiteMarkApp {
       !this.compare?.active && (active?.viewMode === "wysiwyg" || active?.viewMode === "preview")
         ? this.settings.previewFontSize
         : this.settings.editorFontSize;
-    this.elZoomToast.textContent = t("zoom.toast", { size: shownSize });
+    const isDefault =
+      this.settings.editorFontSize === 14 && this.settings.previewFontSize === 15;
+    this.elZoomToast.textContent = t(isDefault ? "zoom.toast" : "zoom.toastReset", {
+      size: shownSize,
+    });
+    this.elZoomToast.title = t("zoom.resetTip");
     this.elZoomToast.classList.remove("hidden");
+    this.scheduleZoomToastHide(isDefault ? 900 : 1800);
+  }
+
+  private scheduleZoomToastHide(delayMs: number): void {
     if (this.zoomToastTimer !== null) window.clearTimeout(this.zoomToastTimer);
+    if (this.zoomToastHovered) {
+      this.zoomToastTimer = null;
+      return;
+    }
     this.zoomToastTimer = window.setTimeout(() => {
       this.zoomToastTimer = null;
       this.elZoomToast.classList.add("hidden");
-    }, 900);
+    }, delayMs);
   }
 
   private async revealInExplorer(path: string): Promise<void> {
@@ -1514,7 +1627,7 @@ class LiteMarkApp {
 
   private async handleDroppedImage(sourcePath: string): Promise<void> {
     const active = this.store.getActiveTab();
-    if (!active) return;
+    if (!active || active.readOnly) return;
     try {
       const relOrPath = await invoke<string>("save_image_from_path", {
         docPath: active.filePath,
@@ -1546,11 +1659,13 @@ class LiteMarkApp {
       if (!cur || cur.id !== this.mountedTabId) return;
       const text = this.editor.view.state.doc.toString();
       if (!this.compare.active && cur.viewMode === "wysiwyg") {
-        this.currentHeadings = extractTocHeadings(text);
-        this.renderTocOutline();
+        this.tocOutline.setHeadings(extractTocHeadings(text), false);
         return;
       }
       if (!this.compare.active && cur.viewMode === "editor") {
+        return;
+      }
+      if (this.compare.active && this.compare.leftMode !== "preview") {
         return;
       }
       void this.preview
@@ -1633,153 +1748,6 @@ class LiteMarkApp {
     }
   }
 
-  private renderTocOutline(): void {
-    this.elTocList.innerHTML = "";
-    if (this.currentHeadings.length === 0) {
-      this.elTocList.innerHTML = `<div class="toc-empty">${t("toc.empty")}</div>`;
-      return;
-    }
-
-    const query = this.tocFilterQuery.trim().toLowerCase();
-    const minLevel = Math.min(...this.currentHeadings.map((h) => h.level));
-    let hiddenBelowLevel: number | null = null;
-    let renderedCount = 0;
-
-    this.currentHeadings.forEach((item, idx) => {
-      if (query) {
-        if (!item.text.toLowerCase().includes(query)) return;
-      } else if (hiddenBelowLevel !== null) {
-        if (item.level > hiddenBelowLevel) return;
-        hiddenBelowLevel = null;
-      }
-
-      const next = this.currentHeadings[idx + 1];
-      const hasChildren = !query && Boolean(next && next.level > item.level);
-      const isCollapsed = !query && this.collapsedHeadingIndexes.has(idx);
-      if (hasChildren && isCollapsed) hiddenBelowLevel = item.level;
-
-      const row = document.createElement("div");
-      row.className = "toc-item";
-      row.dataset.headingId = item.id;
-      row.style.paddingLeft = `${6 + (item.level - minLevel) * 12}px`;
-
-      if (hasChildren) {
-        const foldBtn = document.createElement("button");
-        foldBtn.className = "toc-fold-btn";
-        foldBtn.textContent = isCollapsed ? "▸" : "▾";
-        foldBtn.title = isCollapsed ? t("toc.expandSub") : t("toc.collapseSub");
-        foldBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          if (this.collapsedHeadingIndexes.has(idx)) {
-            this.collapsedHeadingIndexes.delete(idx);
-          } else {
-            this.collapsedHeadingIndexes.add(idx);
-          }
-          this.renderTocOutline();
-        });
-        row.appendChild(foldBtn);
-      } else {
-        const spacer = document.createElement("span");
-        spacer.className = "toc-fold-spacer";
-        row.appendChild(spacer);
-      }
-
-      const label = document.createElement("span");
-      label.className = "toc-label";
-      label.textContent = item.text;
-      label.title = item.text;
-      row.appendChild(label);
-
-      const jumpToHeading = () => {
-        this.nav.recordCurrentPosition();
-        const active = this.store.getActiveTab();
-        if (!this.compare.active && active?.viewMode === "wysiwyg" && item.line) {
-          this.editor.jumpToLine(item.line);
-        } else {
-          this.preview.scrollToAnchor(item.id);
-        }
-        this.setTocActiveItem(item.id);
-        this.nav.recordCurrentPosition();
-      };
-
-      row.addEventListener("click", jumpToHeading);
-      row.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        this.contextMenu.show(e.clientX, e.clientY, [
-          {
-            label: t("ctx.tocJump"),
-            onSelect: jumpToHeading,
-          },
-          {
-            label: t("ctx.tocCopyAnchor"),
-            onSelect: () => {
-              void navigator.clipboard?.writeText(`[${item.text}](#${item.id})`);
-            },
-          },
-        ]);
-      });
-
-      this.elTocList.appendChild(row);
-      renderedCount += 1;
-    });
-
-    if (renderedCount === 0 && query) {
-      this.elTocList.innerHTML = `<div class="toc-empty">${t("toc.emptyMatch")}</div>`;
-      return;
-    }
-
-    this.updateActiveTocItem();
-  }
-
-  private setTocActiveItem(headingId: string): void {
-    this.elTocList.querySelectorAll<HTMLElement>(".toc-item").forEach((el) => {
-      el.classList.toggle("active", el.dataset.headingId === headingId);
-    });
-  }
-
-  private updateActiveTocItem(overrideLine?: number): void {
-    if (this.currentHeadings.length === 0 || this.elTocSidebar.classList.contains("hidden")) {
-      return;
-    }
-    const active = this.store.getActiveTab();
-    if (!this.compare.active && active?.viewMode === "wysiwyg") {
-      const refLine = overrideLine ?? this.cursorPos.line;
-      let activeId = this.currentHeadings[0]?.id ?? "";
-      for (const h of this.currentHeadings) {
-        if (h.line !== undefined && h.line <= refLine) {
-          activeId = h.id;
-        } else {
-          break;
-        }
-      }
-      if (activeId) {
-        this.setTocActiveItem(activeId);
-      }
-      return;
-    }
-    const paneTop = this.elPreviewPane.getBoundingClientRect().top;
-    let activeId = this.currentHeadings[0]?.id ?? "";
-    for (const h of this.currentHeadings) {
-      const escaped =
-        typeof CSS !== "undefined" && typeof CSS.escape === "function"
-          ? CSS.escape(h.id)
-          : h.id;
-      const el = this.elPreviewContent.querySelector<HTMLElement>(`[id="${escaped}"]`);
-      if (el) {
-        const top = el.getBoundingClientRect().top - paneTop;
-        if (top <= 48) {
-          activeId = h.id;
-        } else {
-          break;
-        }
-      }
-    }
-    if (activeId) {
-      this.setTocActiveItem(activeId);
-    }
-  }
-
   private jumpToLineInActive(line: number): void {
     const active = this.store.getActiveTab();
     if (!active) return;
@@ -1794,55 +1762,6 @@ class LiteMarkApp {
     } else {
       this.editor.view.focus();
     }
-  }
-
-  private openImageLightbox(src: string): void {
-    this.lightboxSvgMarkup = "";
-    this.elLightboxSvgStage.innerHTML = "";
-    this.elLightboxSvgStage.classList.add("hidden");
-    this.elLightboxControls.classList.add("hidden");
-    this.elLightboxImg.src = src;
-    this.elLightboxImg.classList.remove("hidden");
-    this.elLightbox.classList.remove("hidden");
-  }
-
-  private openMermaidLightbox(svgMarkup: string): void {
-    this.lightboxSvgMarkup = svgMarkup;
-    this.lightboxScale = 1;
-    this.elLightboxImg.classList.add("hidden");
-    this.elLightboxSvgStage.innerHTML = svgMarkup;
-    this.elLightboxSvgStage.classList.remove("hidden");
-    this.elLightboxControls.classList.remove("hidden");
-    const svg = this.elLightboxSvgStage.querySelector("svg") as SVGElement | null;
-    if (svg) {
-      const vb = svg.getAttribute("viewBox")?.trim().split(/[\s,]+/).map(Number);
-      const vbW = vb && vb.length === 4 && Number.isFinite(vb[2]) && vb[2] > 0 ? vb[2] : 640;
-      const maxInitial = Math.max(480, Math.round(window.innerWidth * 0.78));
-      this.lightboxBaseWidth = Math.min(maxInitial, Math.max(Math.round(vbW * 1.35), 640));
-      svg.removeAttribute("width");
-      svg.removeAttribute("height");
-      svg.style.maxWidth = "none";
-      svg.style.height = "auto";
-    }
-    this.applyLightboxSvgScale();
-    this.elLightbox.classList.remove("hidden");
-  }
-
-  private applyLightboxSvgScale(): void {
-    const svg = this.elLightboxSvgStage.querySelector("svg") as SVGElement | null;
-    if (svg) {
-      svg.style.width = `${Math.round(this.lightboxBaseWidth * this.lightboxScale)}px`;
-    }
-    const resetBtn = document.getElementById("btn-lb-zoom-reset");
-    if (resetBtn) {
-      resetBtn.textContent = `${Math.round(this.lightboxScale * 100)}%`;
-    }
-  }
-
-  private closeLightbox(): void {
-    this.elLightbox.classList.add("hidden");
-    this.elLightboxSvgStage.innerHTML = "";
-    this.lightboxSvgMarkup = "";
   }
 
   private positionFloatingToolbar(info: FloatingSelectionInfo | null): void {
@@ -2042,10 +1961,42 @@ class LiteMarkApp {
     this.elBtnEncoding.textContent = tab.encoding;
   }
 
+  private scheduleStatsUpdate(immediate = false): void {
+    if (this.selectionStats.chars > 0) {
+      const doc = this.editor.view.state.doc;
+      this.elStatusStats.textContent = t("status.statsSelected", {
+        selChars: this.selectionStats.chars,
+        selLines: this.selectionStats.lines,
+        chars: doc.length,
+        lines: doc.lines,
+      });
+      return;
+    }
+    if (this.statsTimer !== null) {
+      window.clearTimeout(this.statsTimer);
+      this.statsTimer = null;
+    }
+    if (immediate) {
+      this.updateStats(this.editor.view.state.doc.toString());
+      return;
+    }
+    this.statsTimer = window.setTimeout(() => {
+      this.statsTimer = null;
+      this.updateStats(this.editor.view.state.doc.toString());
+    }, 220);
+  }
+
   private updateStats(text: string): void {
     const chars = text.length;
-    const lines = text.length === 0 ? 1 : text.split("\n").length;
+    let lines = 1;
+    let words = 0;
+    let cjkChars = 0;
+    let inWord = false;
+
     if (this.selectionStats.chars > 0) {
+      for (let i = 0; i < chars; i++) {
+        if (text.charCodeAt(i) === 10) lines++;
+      }
       this.elStatusStats.textContent = t("status.statsSelected", {
         selChars: this.selectionStats.chars,
         selLines: this.selectionStats.lines,
@@ -2054,8 +2005,22 @@ class LiteMarkApp {
       });
       return;
     }
-    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
-    const cjkChars = (text.match(/[\u4e00-\u9fff]/g) ?? []).length;
+
+    for (let i = 0; i < chars; i++) {
+      const code = text.charCodeAt(i);
+      if (code === 10) {
+        lines++;
+        inWord = false;
+      } else if (code === 32 || code === 9 || code === 13) {
+        inWord = false;
+      } else {
+        if (code >= 0x4e00 && code <= 0x9fff) cjkChars++;
+        if (!inWord) {
+          words++;
+          inWord = true;
+        }
+      }
+    }
     const readingMins = Math.max(1, Math.ceil((words + cjkChars) / 300));
     this.elStatusStats.textContent = t("status.stats", { chars, lines, mins: readingMins });
   }
@@ -2078,10 +2043,17 @@ class LiteMarkApp {
   }
 
   private updateExternalBanner(tab: TabDoc): void {
-    if (tab.externalModified && tab.filePath) {
+    const reloadBtn = document.getElementById("btn-reload-external");
+    if (tab.externalRemoved && tab.filePath) {
+      this.elExternalMsg.textContent = t("external.removed", { title: tab.title });
+      reloadBtn?.classList.add("hidden");
+      this.elExternalBanner.classList.remove("hidden");
+    } else if (tab.externalModified && tab.filePath) {
       this.elExternalMsg.textContent = t("external.modified", { title: tab.title });
+      reloadBtn?.classList.remove("hidden");
       this.elExternalBanner.classList.remove("hidden");
     } else {
+      reloadBtn?.classList.remove("hidden");
       this.elExternalBanner.classList.add("hidden");
     }
   }
@@ -2756,7 +2728,7 @@ class LiteMarkApp {
               !this.compare.active &&
               current?.viewMode === "wysiwyg" &&
               !this.elTocSidebar.classList.contains("hidden") &&
-              this.currentHeadings.length > 0
+              this.tocOutline.headings.length > 0
             ) {
               const scroller = this.editor.view.scrollDOM;
               const atBottom =
@@ -2770,7 +2742,7 @@ class LiteMarkApp {
                 const safePos = Math.max(0, Math.min(block.from, this.editor.view.state.doc.length));
                 refLine = this.editor.view.state.doc.lineAt(safePos).number;
               }
-              this.updateActiveTocItem(refLine);
+              this.tocOutline.updateActiveItem(refLine);
             }
           });
         }
@@ -2781,7 +2753,11 @@ class LiteMarkApp {
     this.elPreviewPane.addEventListener(
       "scroll",
       () => {
-        this.updateActiveTocItem();
+        if (this.previewTocRaf !== null) return;
+        this.previewTocRaf = window.requestAnimationFrame(() => {
+          this.previewTocRaf = null;
+          this.tocOutline.updateActiveItem();
+        });
       },
       { passive: true }
     );
@@ -2884,52 +2860,102 @@ class LiteMarkApp {
     });
     window.addEventListener("mousemove", (e) => {
       if (!resizingMode) return;
-      const rect = this.elWorkspace.getBoundingClientRect();
       if (resizingMode === "workspace") {
+        const rect = this.elWorkspace.getBoundingClientRect();
         const width = Math.max(160, Math.min(420, Math.round(e.clientX - rect.left)));
         this.ws.elSidebar.style.width = `${width}px`;
         return;
       }
-      const pct = Math.max(20, Math.min(80, ((e.clientX - rect.left) / rect.width) * 100));
       if (resizingMode === "single") {
-        this.applySplitPercent(pct);
+        const primaryRect = this.elPrimaryWrap.getBoundingClientRect();
+        if (primaryRect.width > 0) {
+          const pct = Math.max(
+            20,
+            Math.min(80, ((e.clientX - primaryRect.left) / primaryRect.width) * 100)
+          );
+          this.applySplitPercent(pct);
+        }
       } else {
+        const rect = this.elWorkspace.getBoundingClientRect();
+        const pct = Math.max(20, Math.min(80, ((e.clientX - rect.left) / rect.width) * 100));
         this.compare.widthPct = pct;
         this.elPrimaryWrap.style.flex = `0 0 ${pct}%`;
       }
     });
-    window.addEventListener("mouseup", () => {
+    const finishResize = () => {
       if (resizingMode === "single") {
         saveUserSettings(this.settings);
       } else if (resizingMode === "workspace") {
         const w = parseInt(this.ws.elSidebar.style.width, 10);
         if (Number.isFinite(w)) {
-          localStorage.setItem("litemark:workspaceWidth", String(w));
+          try {
+            localStorage.setItem("litemark:workspaceWidth", String(w));
+          } catch {
+            // Ignore storage quota errors
+          }
         }
       }
       resizingMode = null;
-    });
+    };
+    window.addEventListener("mouseup", finishResize);
+    window.addEventListener("blur", finishResize);
 
     // External change banner actions
     document.getElementById("btn-reload-external")!.addEventListener("click", async () => {
-      const active = this.store.getActiveTab();
-      if (!active || !active.filePath) return;
-      const res = await invoke<FileReadResult>("read_markdown_file", { path: active.filePath });
-      active.savedContent = res.content;
-      active.encoding = res.encoding;
-      active.lineEnding = res.lineEnding;
-      active.isDirty = false;
-      active.externalModified = false;
-      this.editor.replaceDocumentText(res.content);
-      this.renderTabBar();
-      this.updateStatusBar(active);
-      this.updateExternalBanner(active);
+      const targetTab = this.store.getActiveTab();
+      if (!targetTab || !targetTab.filePath) return;
+      try {
+        const res = await invoke<FileReadResult>("read_markdown_file", { path: targetTab.filePath });
+        if (!res.exists) {
+          targetTab.externalRemoved = true;
+          targetTab.externalModified = true;
+          targetTab.isDirty = true;
+          if (targetTab.id === this.store.activeTabId) {
+            this.updateExternalBanner(targetTab);
+            this.renderTabBar();
+          }
+          return;
+        }
+        this.cancelDraftTimer(targetTab.id);
+        this.cancelAutoSaveTimer(targetTab.id);
+        targetTab.savedContent = res.content;
+        targetTab.encoding = res.encoding;
+        targetTab.lineEnding = res.lineEnding;
+        targetTab.isDirty = false;
+        targetTab.externalModified = false;
+        targetTab.externalRemoved = false;
+        void invoke("clear_draft", { tabId: targetTab.id });
+
+        if (this.mountedTabId === targetTab.id) {
+          this.editor.replaceDocumentText(res.content);
+        } else {
+          targetTab.editorState = this.editor.createState(
+            res.content,
+            this.getEditorAppearance({
+              viewMode: targetTab.viewMode,
+              docPath: targetTab.filePath,
+              readOnly: Boolean(targetTab.readOnly),
+            })
+          );
+        }
+        this.renderTabBar();
+        if (targetTab.id === this.store.activeTabId) {
+          this.updateStatusBar(targetTab);
+          this.updateExternalBanner(targetTab);
+        }
+      } catch (err) {
+        await message(t("dialog.openFail", { err: String(err) }), {
+          title: "LiteMark",
+          kind: "error",
+        });
+      }
     });
 
     document.getElementById("btn-dismiss-external")!.addEventListener("click", () => {
       const active = this.store.getActiveTab();
       if (active) {
         active.externalModified = false;
+        active.externalRemoved = false;
         this.updateExternalBanner(active);
       }
     });
@@ -2964,15 +2990,14 @@ class LiteMarkApp {
     });
 
     this.elTocFilter.addEventListener("input", () => {
-      this.tocFilterQuery = this.elTocFilter.value;
-      this.renderTocOutline();
+      this.tocOutline.setFilterQuery(this.elTocFilter.value);
     });
 
-    // Ctrl+Wheel real-time font zoom captured at window level (prevents WebView2 full-page zoom)
+    // Ctrl+Wheel real-time font zoom & Ctrl+Middle-Click quick reset captured at window level
     window.addEventListener(
       "wheel",
       (e) => {
-        if (!e.ctrlKey || !this.elLightbox.classList.contains("hidden")) return;
+        if (!e.ctrlKey || !this.tocOutline.elLightbox.classList.contains("hidden")) return;
         e.preventDefault();
         e.stopPropagation();
         if (e.deltaY !== 0) {
@@ -2981,6 +3006,44 @@ class LiteMarkApp {
       },
       { passive: false, capture: true }
     );
+    window.addEventListener(
+      "mousedown",
+      (e) => {
+        if (e.ctrlKey && e.button === 1 && this.tocOutline.elLightbox.classList.contains("hidden")) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.adjustFontZoom("reset");
+        }
+      },
+      { capture: true }
+    );
+    window.addEventListener(
+      "auxclick",
+      (e) => {
+        if (e.ctrlKey && e.button === 1 && this.tocOutline.elLightbox.classList.contains("hidden")) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      { capture: true }
+    );
+
+    this.elZoomToast.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.zoomToastHovered = false;
+      this.adjustFontZoom("reset");
+    });
+    this.elZoomToast.addEventListener("mouseenter", () => {
+      this.zoomToastHovered = true;
+      if (this.zoomToastTimer !== null) {
+        window.clearTimeout(this.zoomToastTimer);
+        this.zoomToastTimer = null;
+      }
+    });
+    this.elZoomToast.addEventListener("mouseleave", () => {
+      this.zoomToastHovered = false;
+      this.scheduleZoomToastHide(700);
+    });
 
     // Native editor & preview context menus (replaces WebView2 default browser menu)
     this.elEditorPane.addEventListener("contextmenu", (e) => {
@@ -3019,52 +3082,7 @@ class LiteMarkApp {
       void this.executeCommand("edit:goto-line");
     });
 
-    this.elLightbox.addEventListener("click", (e) => {
-      if (e.target === this.elLightbox || e.target === this.elLightboxImg) {
-        this.closeLightbox();
-      }
-    });
-    this.elLightbox.addEventListener(
-      "wheel",
-      (e) => {
-        if (!this.lightboxSvgMarkup) return;
-        e.preventDefault();
-        const delta = e.deltaY < 0 ? 0.15 : -0.15;
-        this.lightboxScale = Math.max(0.4, Math.min(4, +(this.lightboxScale + delta).toFixed(2)));
-        this.applyLightboxSvgScale();
-      },
-      { passive: false }
-    );
-    document.getElementById("btn-lb-zoom-out")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.lightboxScale = Math.max(0.4, +(this.lightboxScale - 0.2).toFixed(2));
-      this.applyLightboxSvgScale();
-    });
-    document.getElementById("btn-lb-zoom-reset")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.lightboxScale = 1;
-      this.applyLightboxSvgScale();
-    });
-    document.getElementById("btn-lb-zoom-in")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.lightboxScale = Math.min(4, +(this.lightboxScale + 0.2).toFixed(2));
-      this.applyLightboxSvgScale();
-    });
-    document.getElementById("btn-lb-download-svg")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (!this.lightboxSvgMarkup) return;
-      const blob = new Blob([this.lightboxSvgMarkup], { type: "image/svg+xml;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "mermaid-diagram.svg";
-      a.click();
-      URL.revokeObjectURL(url);
-    });
-    document.getElementById("btn-lb-close")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.closeLightbox();
-    });
+    this.tocOutline.bindLightboxEvents();
 
     this.elFocusExitPill.addEventListener("click", () => {
       this.toggleFocusMode(false);
@@ -3093,9 +3111,14 @@ class LiteMarkApp {
           return;
         }
 
-        if (e.key === "Escape" && !this.elLightbox.classList.contains("hidden")) {
+        if (e.key === "Escape" && !this.tocOutline.elLightbox.classList.contains("hidden")) {
           e.preventDefault();
-          this.closeLightbox();
+          this.tocOutline.closeLightbox();
+          return;
+        }
+
+        const hasOpenModal = Boolean(document.querySelector(".modal-overlay:not(.hidden)"));
+        if (hasOpenModal) {
           return;
         }
 
@@ -3103,7 +3126,6 @@ class LiteMarkApp {
           e.key === "Escape" &&
           this.focusMode &&
           !this.contextMenu.isOpen() &&
-          !document.querySelector(".modal-overlay:not(.hidden)") &&
           !document.querySelector(".cm-search") &&
           !document.querySelector(".cm-slash-menu:not(.hidden)")
         ) {
@@ -3260,6 +3282,12 @@ class LiteMarkApp {
       const target = this.store.findByPath(event.payload.path);
       if (target) {
         target.externalModified = true;
+        if (event.payload.removed) {
+          target.externalRemoved = true;
+          target.isDirty = true;
+          this.renderTabBar();
+          this.updateWindowTitle();
+        }
         if (target.id === this.store.activeTabId) {
           this.updateExternalBanner(target);
         }
@@ -3289,13 +3317,15 @@ class LiteMarkApp {
             if (!tab.isDirty) continue;
             const text = this.getTabText(tab);
             if (!tab.filePath && text.trim().length === 0) continue;
-            const shouldSave = await confirm(t("dialog.exitConfirm", { title: tab.title }), {
-              title: "LiteMark",
-              kind: "warning",
-              okLabel: t("dialog.saveAndExit"),
-              cancelLabel: t("dialog.discard"),
+            const choice = await showSaveConfirmModal({
+              messageText: t("dialog.exitConfirm", { title: tab.title }),
+              saveLabel: t("dialog.saveAndExit"),
             });
-            if (shouldSave) {
+            if (choice === "cancel") {
+              this.isClosing = false;
+              return;
+            }
+            if (choice === "save") {
               const ok = await this.saveTab(tab, false);
               if (!ok) {
                 this.isClosing = false;
@@ -3318,9 +3348,9 @@ class LiteMarkApp {
       if (event.payload.type === "drop") {
         for (const p of event.payload.paths) {
           if (/\.(md|markdown|mdown|txt)$/i.test(p)) {
-            void this.openFilePath(p);
+            await this.openFilePath(p);
           } else if (/\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(p)) {
-            void this.handleDroppedImage(p);
+            await this.handleDroppedImage(p);
           } else {
             const isDir = await invoke<boolean>("is_directory", { path: p }).catch(() => false);
             if (isDir) {

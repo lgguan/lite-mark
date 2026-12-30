@@ -77,7 +77,9 @@ function serializeList(listEl: Element, depth: number): string {
     if (child.tagName.toLowerCase() !== "li") continue;
 
     let checkboxPrefix = "";
-    const firstInput = child.querySelector(":scope > input[type='checkbox'], :scope > p > input[type='checkbox']");
+    const firstInput = child.querySelector(
+      ":scope > input[type='checkbox'], :scope > p > input[type='checkbox'], :scope > label > input[type='checkbox']"
+    );
     if (firstInput) {
       const checked =
         firstInput.hasAttribute("checked") ||
@@ -175,8 +177,10 @@ function serializeNode(node: Node, listDepth = 0, inPre = false): string {
     case "svg":
     case "noscript":
       return "";
+    case "input":
+      return "";
     case "br":
-      return inPre ? "\n" : "  \n";
+      return inPre ? "\n" : "\\\n";
     case "hr":
       return "\n\n---\n\n";
     case "h1":

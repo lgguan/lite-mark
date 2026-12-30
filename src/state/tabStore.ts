@@ -14,6 +14,7 @@ export interface TabDoc {
   viewMode: ViewMode;
   editorState: EditorState;
   externalModified: boolean;
+  externalRemoved?: boolean;
   readOnly?: boolean;
   scrollTop: number;
 }
@@ -50,7 +51,8 @@ export function loadRecentFiles(): string[] {
 
 export function pushRecentFile(path: string): string[] {
   const norm = path.trim();
-  const prev = loadRecentFiles().filter((p) => p.toLowerCase() !== norm.toLowerCase());
+  const normKey = normalizePathKey(norm);
+  const prev = loadRecentFiles().filter((p) => normalizePathKey(p) !== normKey);
   const next = [norm, ...prev].slice(0, 15);
   try {
     localStorage.setItem(RECENT_KEY, JSON.stringify(next));
@@ -97,7 +99,7 @@ export class TabStore {
     if (idx === -1) return { nextActiveId: this.activeTabId };
 
     const [removed] = this.tabs.splice(idx, 1);
-    const text = removed.editorState.doc.toString();
+    const text = removed.filePath ? "" : removed.editorState.doc.toString();
     if (removed.filePath || text.trim().length > 0) {
       this.closedHistory.push({
         title: removed.title,

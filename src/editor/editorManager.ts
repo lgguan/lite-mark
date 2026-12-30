@@ -238,22 +238,26 @@ export class EditorManager {
   }
 
   private buildMarkdownKeymap(shortcuts: Record<string, string>): KeyBinding[] {
-    const k = (id: string, fallback: string) => toCodeMirrorKey(shortcuts[id] || fallback);
+    const bind = (id: string, fallback: string, run: (v: EditorView) => boolean): KeyBinding[] => {
+      const raw = shortcuts[id] ?? fallback;
+      if (!raw) return [];
+      return [{ key: toCodeMirrorKey(raw), run }];
+    };
     return [
-      { key: k("fmt:bold", "Ctrl+B"), run: (v) => toggleInlineWrap(v, "**") },
-      { key: k("fmt:italic", "Ctrl+I"), run: (v) => toggleInlineWrap(v, "*") },
-      { key: k("fmt:highlight", "Ctrl+Shift+H"), run: (v) => toggleInlineWrap(v, "==") },
-      { key: k("fmt:strike", "Alt+Shift+S"), run: (v) => toggleInlineWrap(v, "~~") },
-      { key: k("fmt:code", "Ctrl+E"), run: (v) => toggleInlineWrap(v, "`") },
-      { key: k("fmt:link", "Ctrl+K"), run: (v) => insertLinkCommand(v) },
-      { key: k("fmt:task", "Ctrl+Shift+L"), run: (v) => toggleLinePrefixMode(v, "task") },
-      { key: k("fmt:codeblock", "Ctrl+Shift+C"), run: (v) => insertCodeBlockCommand(v) },
-      { key: k("fmt:h1", "Ctrl+1"), run: (v) => setHeadingLevel(v, 1) },
-      { key: k("fmt:h2", "Ctrl+2"), run: (v) => setHeadingLevel(v, 2) },
-      { key: k("fmt:h3", "Ctrl+3"), run: (v) => setHeadingLevel(v, 3) },
-      { key: k("fmt:h4", "Ctrl+4"), run: (v) => setHeadingLevel(v, 4) },
-      { key: k("fmt:h5", "Ctrl+5"), run: (v) => setHeadingLevel(v, 5) },
-      { key: k("fmt:h6", "Ctrl+6"), run: (v) => setHeadingLevel(v, 6) },
+      ...bind("fmt:bold", "Ctrl+B", (v) => toggleInlineWrap(v, "**")),
+      ...bind("fmt:italic", "Ctrl+I", (v) => toggleInlineWrap(v, "*")),
+      ...bind("fmt:highlight", "Ctrl+Shift+H", (v) => toggleInlineWrap(v, "==")),
+      ...bind("fmt:strike", "Alt+Shift+S", (v) => toggleInlineWrap(v, "~~")),
+      ...bind("fmt:code", "Ctrl+E", (v) => toggleInlineWrap(v, "`")),
+      ...bind("fmt:link", "Ctrl+K", (v) => insertLinkCommand(v)),
+      ...bind("fmt:task", "Ctrl+Shift+L", (v) => toggleLinePrefixMode(v, "task")),
+      ...bind("fmt:codeblock", "Ctrl+Shift+C", (v) => insertCodeBlockCommand(v)),
+      ...bind("fmt:h1", "Ctrl+1", (v) => setHeadingLevel(v, 1)),
+      ...bind("fmt:h2", "Ctrl+2", (v) => setHeadingLevel(v, 2)),
+      ...bind("fmt:h3", "Ctrl+3", (v) => setHeadingLevel(v, 3)),
+      ...bind("fmt:h4", "Ctrl+4", (v) => setHeadingLevel(v, 4)),
+      ...bind("fmt:h5", "Ctrl+5", (v) => setHeadingLevel(v, 5)),
+      ...bind("fmt:h6", "Ctrl+6", (v) => setHeadingLevel(v, 6)),
       { key: "Enter", run: (v) => handleSmartEnter(v) },
     ];
   }
@@ -472,6 +476,7 @@ export class EditorManager {
     const sel = view.state.selection.main;
     const line = view.state.doc.lineAt(sel.head);
     const inTable =
+      line.text.includes("|") &&
       parseTableAtLine(
         view.state.doc.toString().split("\n"),
         line.number - 1,
@@ -533,6 +538,8 @@ export class EditorManager {
     const currentExt = this.livePreviewCompartment.get(this.view.state);
     const stateHasLive = Array.isArray(currentExt) ? currentExt.length > 0 : Boolean(currentExt);
     const liveChanged = nextLive !== stateHasLive;
+    const themeChanged = this.currentTheme !== appearance.theme;
+    const docPathChanged = this.currentDocPath !== nextPath;
 
     this.currentTheme = appearance.theme;
     this.currentDocPath = nextPath;
@@ -557,7 +564,9 @@ export class EditorManager {
       ...(liveChanged
         ? [this.livePreviewCompartment.reconfigure(nextLive ? this.buildLivePreviewExt() : [])]
         : []),
-      ...(nextLive && !liveChanged ? [refreshLivePreviewEffect.of(undefined)] : []),
+      ...(nextLive && !liveChanged && (themeChanged || docPathChanged)
+        ? [refreshLivePreviewEffect.of(undefined)]
+        : []),
     ];
 
     this.view.dispatch({ effects });
