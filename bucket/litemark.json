@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/lgguan/lite-mark/releases/download/v1.5.0/LiteMark_1.5.0_x64-portable.zip",
-      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+      "hash": "8aa7d492663600ab31a14917af794753a4ab9f96a04793f1db826b597f61a874"
     }
   },
   "bin": [
