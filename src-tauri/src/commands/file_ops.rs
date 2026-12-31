@@ -81,6 +81,14 @@ pub struct ImageCleanupResult {
     pub moved_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateItem {
+    pub name: String,
+    pub path: String,
+    pub content: String,
+}
+
 /// Resolve app data directory with portable-mode priority (no admin rights ever needed).
 pub fn resolve_data_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
@@ -1698,6 +1706,87 @@ pub fn ensure_custom_css_file() -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+const MAX_TEMPLATE_BYTES: u64 = 512 * 1024;
+
+pub(crate) fn ensure_templates_dir_at(templates_dir: &Path) -> Result<PathBuf, String> {
+    if !templates_dir.exists() {
+        fs::create_dir_all(templates_dir).map_err(|e| format!("创建模板目录失败: {e}"))?;
+        let starters: &[(&str, &str)] = &[
+            (
+                "周报.md",
+                "# 周报（{{date}}）\n\n## 本周完成\n- \n\n## 进行中 / 风险\n- \n\n## 下周计划\n- \n",
+            ),
+            (
+                "会议纪要.md",
+                "# 会议纪要 - {{date}}\n\n- **时间**：{{datetime}}\n- **参会人**：\n- **主题**：\n\n## 讨论要点\n1. \n\n## 决议与行动项\n- [ ] @负责人：事项（截止日期）\n",
+            ),
+            (
+                "技术方案.md",
+                "# {{title}}\n\n> 日期：{{date}}\n\n## 背景与目标\n\n## 方案设计\n\n## 风险与验证计划\n- [ ] 单元测试\n- [ ] 回归验证\n",
+            ),
+        ];
+        for (name, body) in starters {
+            let p = templates_dir.join(name);
+            let _ = write_atomic(&p, body.as_bytes());
+        }
+    }
+    Ok(templates_dir.to_path_buf())
+}
+
+pub(crate) fn list_templates_in_dir(templates_dir: &Path) -> Result<Vec<TemplateItem>, String> {
+    ensure_templates_dir_at(templates_dir)?;
+    let mut items: Vec<TemplateItem> = Vec::new();
+    let entries = fs::read_dir(templates_dir).map_err(|e| format!("读取模板目录失败: {e}"))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_md = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.eq_ignore_ascii_case("md"))
+            .unwrap_or(false);
+        if !is_md {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            if meta.len() > MAX_TEMPLATE_BYTES {
+                continue;
+            }
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let (content, _, _) = decode_markdown_bytes(&bytes);
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("template")
+            .to_string();
+        items.push(TemplateItem {
+            name,
+            path: path.to_string_lossy().into_owned(),
+            content,
+        });
+    }
+    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn ensure_templates_dir() -> Result<String, String> {
+    let dir = resolve_data_dir().join("templates");
+    ensure_templates_dir_at(&dir)?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn list_templates() -> Result<Vec<TemplateItem>, String> {
+    let dir = resolve_data_dir().join("templates");
+    list_templates_in_dir(&dir)
+}
+
 pub(crate) fn is_image_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -2161,6 +2250,34 @@ mod tests {
         assert!(updated.contains("[[design|Spec Doc]]"));
         assert!(updated.contains("[read](docs/design.md#intro)"));
         assert!(updated.contains("```\n[[spec]]\n```"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seeds_and_lists_local_templates_without_resurrecting_deleted_starters() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("litemark_templates_{unique}"));
+
+        // First call creates dir and seeds 3 starter .md templates
+        let initial = list_templates_in_dir(&dir).unwrap();
+        assert_eq!(initial.len(), 3);
+        let names: Vec<&str> = initial.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"周报"));
+        assert!(names.contains(&"会议纪要"));
+        assert!(names.contains(&"技术方案"));
+
+        // Deleting a starter and adding a custom template must NOT resurrect deleted starters
+        fs::remove_file(dir.join("周报.md")).unwrap();
+        fs::write(dir.join("RFC.md"), "# {{title}}\nDate: {{date}}\n").unwrap();
+        fs::write(dir.join("ignored.txt"), "not markdown").unwrap();
+
+        let next = list_templates_in_dir(&dir).unwrap();
+        let next_names: Vec<&str> = next.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(next.len(), 3);
+        assert!(!next_names.contains(&"周报"));
+        assert!(next_names.contains(&"RFC"));
+        assert!(!next_names.contains(&"ignored"));
 
         let _ = fs::remove_dir_all(&dir);
     }

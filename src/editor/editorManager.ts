@@ -9,9 +9,13 @@ import {
   HighlightStyle,
   bracketMatching,
   defaultHighlightStyle,
+  foldAll,
   foldGutter,
+  foldKeymap,
   syntaxHighlighting,
   syntaxTree,
+  toggleFold,
+  unfoldAll,
 } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
@@ -48,6 +52,7 @@ import {
   toggleInlineWrap,
   toggleLinePrefixMode,
 } from "./markdownCommands";
+import { markdownFoldService } from "./markdownFold";
 import { parseTableAtLine } from "./tableCommands";
 
 const lightEditorTheme = EditorView.theme(
@@ -278,7 +283,8 @@ export class EditorManager {
       lineNumbers(),
       highlightActiveLineGutter(),
       history(),
-      foldGutter(),
+      markdownFoldService,
+      foldGutter({ openText: "▾", closedText: "▸" }),
       drawSelection(),
       bracketMatching(),
       highlightActiveLine(),
@@ -363,6 +369,7 @@ export class EditorManager {
       ),
       keymap.of([
         ...searchKeymap.filter((b) => b.key !== "Mod-f" && b.key !== "Mod-g"),
+        ...foldKeymap,
         ...historyKeymap,
         indentWithTab,
         ...defaultKeymap,
@@ -797,5 +804,20 @@ export class EditorManager {
       });
       this.view.focus();
     }
+  }
+
+  public toggleFoldAtCursor(): void {
+    toggleFold(this.view);
+    this.view.focus();
+  }
+
+  public foldAllSections(): void {
+    foldAll(this.view);
+    this.view.focus();
+  }
+
+  public unfoldAllSections(): void {
+    unfoldAll(this.view);
+    this.view.focus();
   }
 }

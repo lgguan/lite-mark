@@ -7,6 +7,8 @@ export interface CommandItem {
 
 export const COMMAND_LIST: CommandItem[] = [
   { id: "file:new", labelKey: "cmd.file:new" },
+  { id: "file:new-from-template", labelKey: "cmd.file:new-from-template" },
+  { id: "file:open-templates-dir", labelKey: "cmd.file:open-templates-dir" },
   { id: "file:open", labelKey: "cmd.file:open" },
   { id: "file:open-folder", labelKey: "cmd.file:open-folder" },
   { id: "file:save", labelKey: "cmd.file:save" },
@@ -106,6 +108,9 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "view:sidebar", labelKey: "cmd.view:sidebar" },
   { id: "view:toc", labelKey: "cmd.view:toc" },
   { id: "view:focus", labelKey: "cmd.view:focus" },
+  { id: "view:fold-toggle", labelKey: "cmd.view:fold-toggle" },
+  { id: "view:fold-all", labelKey: "cmd.view:fold-all" },
+  { id: "view:unfold-all", labelKey: "cmd.view:unfold-all" },
   { id: "view:toggle-readonly", labelKey: "cmd.view:toggle-readonly" },
   { id: "view:zoom-in", labelKey: "cmd.view:zoom-in" },
   { id: "view:zoom-out", labelKey: "cmd.view:zoom-out" },
@@ -172,7 +177,13 @@ export interface CommandPaletteDeps {
   onGotoLine?: (line: number) => void;
 }
 
-type PaletteMode = "commands" | "quick-open" | "workspace-search" | "goto-line";
+export interface TemplatePickerEntry {
+  label: string;
+  detail?: string;
+  onSelect: () => void;
+}
+
+type PaletteMode = "commands" | "quick-open" | "workspace-search" | "goto-line" | "templates";
 
 /**
  * Manages the searchable command palette, Quick Open (Ctrl+P), Workspace Search, and Go to Line overlay.
@@ -190,6 +201,7 @@ export class CommandPaletteController {
   private caseSensitive = false;
   private gotoMaxLines = 1;
   private quickItems: QuickOpenEntry[] = [];
+  private templateItems: TemplatePickerEntry[] = [];
   private searchResults: QuickOpenEntry[] = [];
   private searchTimer: number | null = null;
   private searchToken = 0;
@@ -239,6 +251,19 @@ export class CommandPaletteController {
     this.elInput.focus();
   }
 
+  public openTemplatePicker(items: TemplatePickerEntry[]): void {
+    this.openToken++;
+    this.mode = "templates";
+    this.templateItems = items;
+    this.elInput.value = "";
+    this.elInput.placeholder = t("palette.templatePlaceholder");
+    this.elReplaceBar?.classList.add("hidden");
+    this.selectedIndex = 0;
+    this.render("");
+    this.elOverlay.classList.remove("hidden");
+    this.elInput.focus();
+  }
+
   public openGotoLine(maxLines: number, currentLine: number): void {
     this.openToken++;
     this.mode = "goto-line";
@@ -280,6 +305,8 @@ export class CommandPaletteController {
       this.renderCommands(query);
     } else if (this.mode === "quick-open") {
       this.renderEntries(this.filterQuickEntries(query), t("palette.noMatches"));
+    } else if (this.mode === "templates") {
+      this.renderTemplateEntries(query);
     } else if (this.mode === "goto-line") {
       this.renderGotoLine(query);
     } else {
@@ -319,6 +346,45 @@ export class CommandPaletteController {
           (item.detail?.toLowerCase().includes(q) ?? false)
       )
       .slice(0, 100);
+  }
+
+  private renderTemplateEntries(query: string): void {
+    const q = query.trim().toLowerCase();
+    const filtered = q
+      ? this.templateItems.filter(
+          (item) =>
+            item.label.toLowerCase().includes(q) ||
+            (item.detail?.toLowerCase().includes(q) ?? false)
+        )
+      : this.templateItems;
+    this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, filtered.length - 1));
+    this.elList.innerHTML = "";
+    if (filtered.length === 0) {
+      const li = document.createElement("li");
+      li.className = "palette-empty";
+      li.textContent = t("palette.noMatches");
+      this.elList.appendChild(li);
+      return;
+    }
+    filtered.forEach((item, idx) => {
+      const li = document.createElement("li");
+      if (idx === this.selectedIndex) li.classList.add("selected");
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = item.label;
+      li.appendChild(labelSpan);
+      if (item.detail) {
+        const detailSpan = document.createElement("span");
+        detailSpan.className = "palette-shortcut";
+        detailSpan.textContent = item.detail;
+        li.appendChild(detailSpan);
+      }
+      li.addEventListener("click", () => {
+        this.elOverlay.classList.add("hidden");
+        item.onSelect();
+      });
+      this.elList.appendChild(li);
+    });
+    this.elList.querySelector("li.selected")?.scrollIntoView({ block: "nearest" });
   }
 
   private renderEntries(entries: QuickOpenEntry[], emptyText: string): void {

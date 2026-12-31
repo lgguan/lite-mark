@@ -2,6 +2,13 @@
 
 All notable changes to **LiteMark** are documented in this file.
 
+## [1.3.0] - 2026-12-31
+
+### Added
+- **Heading & Code Block Folding**: Native CodeMirror 6 fold service for ATX headings (`#` ~ `######`) and fenced code blocks across Editor, Split, and WYSIWYG modes, with clean hover-reveal fold chevrons in WYSIWYG, keyboard shortcuts (`Ctrl+Shift+[` / `Ctrl+Shift+]`), and Command Palette commands (`view:fold-toggle`, `view:fold-all`, `view:unfold-all`).
+- **Local Markdown Templates (`templates/*.md`)**: Create new documents from `%LOCALAPPDATA%\LiteMark\templates\*.md` (or `data\templates\` in portable mode) via right-clicking the `+` tab button or Command Palette (`file:new-from-template`), with `{{date}}`, `{{time}}`, `{{datetime}}`, and `{{title}}` placeholder expansion and 3 starter templates seeded on first use.
+- **Image Quick-Resize Menu**: Right-click any image in WYSIWYG or Preview to resize to `25%`, `50%`, `75%` (writes standard `<img src="..." alt="..." width="50%" />`, rendered live in WYSIWYG/Preview/Exports) or `100%` (restores clean `![alt](src)` Markdown).
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

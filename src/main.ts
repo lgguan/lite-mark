@@ -10,6 +10,7 @@ import { confirm, message, open as openDialog, save as saveDialog } from "@tauri
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { EditorAppearance, EditorManager, FloatingSelectionInfo } from "./editor/editorManager";
+import { rewriteImageWidthInDoc } from "./editor/imageResize";
 import { openSublimeSearch } from "./editor/searchPanel";
 import {
   flushActiveTableCell,
@@ -74,6 +75,7 @@ import { ExportModalsController } from "./ui/exportModals";
 import { NoteNavigationController } from "./ui/noteNavigation";
 import { SettingsModalController } from "./ui/settingsModal";
 import { TabBarController } from "./ui/tabBarController";
+import { renderTemplateContent } from "./utils/templates";
 import { TocOutlineController } from "./ui/tocOutlineController";
 import { APP_VERSION, checkForGitHubUpdate, computeDocStats } from "./ui/updateChecker";
 import { WorkspaceEntry, WorkspaceSidebarController } from "./ui/workspaceSidebar";
@@ -1548,6 +1550,52 @@ class LiteMarkApp {
     }
   }
 
+  private async openTemplatesDir(): Promise<void> {
+    try {
+      const dir = await invoke<string>("ensure_templates_dir");
+      await this.revealInExplorer(dir);
+    } catch (err) {
+      await message(t("template.loadFail", { err: String(err) }), {
+        title: "LiteMark",
+        kind: "error",
+      });
+    }
+  }
+
+  private async openTemplatePicker(): Promise<void> {
+    try {
+      const templates = await invoke<Array<{ name: string; path: string; content: string }>>(
+        "list_templates"
+      );
+      const entries = templates.map((tpl) => ({
+        label: tpl.name,
+        detail: `${tpl.name}.md`,
+        onSelect: () => {
+          const content = renderTemplateContent(tpl.content, tpl.name);
+          const fresh = this.createTab({
+            title: `${tpl.name}.md`,
+            content,
+            isDirty: true,
+          });
+          this.activateTab(fresh.id);
+        },
+      }));
+      entries.push({
+        label: t("template.openDirLabel"),
+        detail: t("template.openDirDetail"),
+        onSelect: () => {
+          void this.openTemplatesDir();
+        },
+      });
+      this.palette.openTemplatePicker(entries);
+    } catch (err) {
+      await message(t("template.loadFail", { err: String(err) }), {
+        title: "LiteMark",
+        kind: "error",
+      });
+    }
+  }
+
   private async trashPathAndCloseTabs(targetPath: string, isDir: boolean): Promise<void> {
     const normTarget = targetPath.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
     const affectedTabs = this.store.tabs.filter((tab) => {
@@ -1605,47 +1653,93 @@ class LiteMarkApp {
     return normImg.includes("/litemark/temp_assets/");
   }
 
+  private resizeImageInActiveDoc(
+    rawSrc: string,
+    widthPercent: number | null,
+    hintOffset?: number
+  ): void {
+    const active = this.store.getActiveTab();
+    if (!active || active.readOnly) return;
+    const docText = this.editor.view.state.doc.toString();
+    const edit = rewriteImageWidthInDoc(docText, rawSrc, widthPercent, hintOffset);
+    if (!edit) return;
+    this.editor.view.dispatch({
+      changes: { from: edit.from, to: edit.to, insert: edit.insert },
+      userEvent: "input",
+    });
+  }
+
   private buildImageContextEntries(e: MouseEvent): ContextMenuEntry[] {
     const rawTarget = e.target as HTMLElement | null;
     const imgEl = rawTarget?.closest("img") as HTMLImageElement | null;
     if (!imgEl) return [];
     const active = this.store.getActiveTab();
     const rawSrc = imgEl.dataset.rawSrc || imgEl.getAttribute("src") || "";
-    const fsPath = resolveLocalImageFsPath(rawSrc, active?.filePath ?? null);
-    if (!fsPath) return [];
+    const parsedFrom = imgEl.dataset.imgFrom !== undefined ? Number(imgEl.dataset.imgFrom) : NaN;
+    const hintOffset = Number.isFinite(parsedFrom) ? parsedFrom : undefined;
 
-    const entries: ContextMenuEntry[] = [
-      {
-        label: t("ctx.revealImage"),
-        onSelect: () => this.revealInExplorer(fsPath),
-      },
-      {
-        label: t("ctx.copyImagePath"),
-        onSelect: () => navigator.clipboard?.writeText(fsPath),
-      },
-      {
-        label: t("ctx.trashImage"),
-        danger: true,
-        onSelect: async () => {
-          if (!this.isLocalImageSafeToTrash(fsPath, active?.filePath ?? null)) {
-            await message(t("img.trashOutOfScope"), { title: "LiteMark", kind: "warning" });
-            return;
-          }
-          const ok = await confirm(
-            t("img.trashConfirm", { name: extractFileName(fsPath) }),
-            { title: "LiteMark", kind: "warning" }
-          );
-          if (!ok) return;
-          try {
-            await invoke("move_to_trash", { path: fsPath });
-            this.ws.refreshForPath(fsPath);
-          } catch (err) {
-            await message(String(err), { title: "LiteMark", kind: "error" });
-          }
+    const entries: ContextMenuEntry[] = [];
+
+    if (active && !active.readOnly && rawSrc) {
+      entries.push(
+        {
+          label: t("ctx.imgResize25"),
+          onSelect: () => this.resizeImageInActiveDoc(rawSrc, 25, hintOffset),
         },
-      },
-      { separator: true },
-    ];
+        {
+          label: t("ctx.imgResize50"),
+          onSelect: () => this.resizeImageInActiveDoc(rawSrc, 50, hintOffset),
+        },
+        {
+          label: t("ctx.imgResize75"),
+          onSelect: () => this.resizeImageInActiveDoc(rawSrc, 75, hintOffset),
+        },
+        {
+          label: t("ctx.imgResize100"),
+          onSelect: () => this.resizeImageInActiveDoc(rawSrc, 100, hintOffset),
+        }
+      );
+    }
+
+    const fsPath = resolveLocalImageFsPath(rawSrc, active?.filePath ?? null);
+    if (fsPath) {
+      if (entries.length > 0) entries.push({ separator: true });
+      entries.push(
+        {
+          label: t("ctx.revealImage"),
+          onSelect: () => this.revealInExplorer(fsPath),
+        },
+        {
+          label: t("ctx.copyImagePath"),
+          onSelect: () => navigator.clipboard?.writeText(fsPath),
+        },
+        {
+          label: t("ctx.trashImage"),
+          danger: true,
+          onSelect: async () => {
+            if (!this.isLocalImageSafeToTrash(fsPath, active?.filePath ?? null)) {
+              await message(t("img.trashOutOfScope"), { title: "LiteMark", kind: "warning" });
+              return;
+            }
+            const ok = await confirm(
+              t("img.trashConfirm", { name: extractFileName(fsPath) }),
+              { title: "LiteMark", kind: "warning" }
+            );
+            if (!ok) return;
+            try {
+              await invoke("move_to_trash", { path: fsPath });
+              this.ws.refreshForPath(fsPath);
+            } catch (err) {
+              await message(String(err), { title: "LiteMark", kind: "error" });
+            }
+          },
+        }
+      );
+    }
+
+    if (entries.length > 0) {
+      entries.push({ separator: true });
+    }
     return entries;
   }
 
@@ -2166,6 +2260,14 @@ class LiteMarkApp {
         this.activateTab(fresh.id);
         break;
       }
+      case "file:new-from-template": {
+        await this.openTemplatePicker();
+        break;
+      }
+      case "file:open-templates-dir": {
+        await this.openTemplatesDir();
+        break;
+      }
       case "file:open": {
         const picked = await openDialog({
           multiple: true,
@@ -2647,6 +2749,15 @@ class LiteMarkApp {
       case "view:focus":
         this.toggleFocusMode();
         break;
+      case "view:fold-toggle":
+        this.editor.toggleFoldAtCursor();
+        break;
+      case "view:fold-all":
+        this.editor.foldAllSections();
+        break;
+      case "view:unfold-all":
+        this.editor.unfoldAllSections();
+        break;
       case "view:toggle-readonly": {
         if (!active) break;
         flushActiveTableCell(this.editor.view);
@@ -2743,8 +2854,27 @@ class LiteMarkApp {
       tabDragOrigin = null;
     });
 
-    document.getElementById("btn-new-tab")!.addEventListener("click", () => {
+    const btnNewTab = document.getElementById("btn-new-tab")!;
+    btnNewTab.addEventListener("click", () => {
       void this.executeCommand("file:new");
+    });
+    btnNewTab.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      this.contextMenu.show(e.clientX, e.clientY, [
+        {
+          label: t("ctx.newBlankTab"),
+          onSelect: () => this.executeCommand("file:new"),
+        },
+        {
+          label: t("ctx.newFromTemplate"),
+          onSelect: () => this.executeCommand("file:new-from-template"),
+        },
+        { separator: true },
+        {
+          label: t("ctx.openTemplatesDir"),
+          onSelect: () => this.executeCommand("file:open-templates-dir"),
+        },
+      ]);
     });
 
     document.getElementById("btn-recent-files")!.addEventListener("click", () => {

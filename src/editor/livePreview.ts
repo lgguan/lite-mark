@@ -1,4 +1,11 @@
-import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import {
+  ensureSyntaxTree,
+  foldEffect,
+  foldable,
+  foldedRanges,
+  syntaxTree,
+  unfoldEffect,
+} from "@codemirror/language";
 import {
   EditorSelection,
   Extension,
@@ -30,6 +37,7 @@ import {
   rewriteDomImageSources,
 } from "../preview/previewRenderer";
 import { parseTableAtLine } from "./tableCommands";
+import { parseInlineHtmlImgTag } from "./imageResize";
 import {
   TableEditWidget,
   flushActiveTableCell,
@@ -73,7 +81,7 @@ export interface InlineExtMatch {
   from: number;
   to: number;
   markLen: number;
-  kind: "highlight" | "sup" | "sub" | "math" | "footnoteRef" | "emoji" | "wikiLink" | "tag";
+  kind: "highlight" | "sup" | "sub" | "math" | "footnoteRef" | "emoji" | "wikiLink" | "tag" | "htmlImg";
   inner: string;
 }
 
@@ -284,6 +292,18 @@ export function findInlineExtMatches(
     }
   };
 
+  // Parse inline <img ...> tags first so URL/attribute characters aren't treated as tags/formatting
+  const htmlImgRegex = /<img\b[^>]*\/?>/gi;
+  let imgMatch: RegExpExecArray | null;
+  while ((imgMatch = htmlImgRegex.exec(lineText)) !== null) {
+    if (!parseInlineHtmlImgTag(imgMatch[0])) continue;
+    const from = lineFrom + imgMatch.index;
+    const to = from + imgMatch[0].length;
+    if (used.some((u) => strictRangesOverlap(u.from, u.to, from, to))) continue;
+    used.push({ from, to });
+    matches.push({ from, to, markLen: 0, kind: "htmlImg", inner: imgMatch[0] });
+  }
+
   // Parse [[wiki]] links first so internal symbols like # or ^ don't collide with sub/sup/footnote
   const wikiRegex = /\[\[([^\]\n]+)\]\]/g;
   let wikiMatch: RegExpExecArray | null;
@@ -372,6 +392,62 @@ class BulletWidget extends WidgetType {
     span.className = "cm-lp-bullet";
     span.textContent = "•";
     return span;
+  }
+}
+
+function findFoldRangeOnLine(
+  state: EditorView["state"],
+  lineFrom: number,
+  lineTo: number
+): { from: number; to: number } | null {
+  let found: { from: number; to: number } | null = null;
+  foldedRanges(state).between(lineFrom, lineTo, (from, to) => {
+    if (!found && from >= lineFrom && from <= lineTo) {
+      found = { from, to };
+    }
+  });
+  return found;
+}
+
+class HeadingFoldWidget extends WidgetType {
+  constructor(
+    private lineFrom: number,
+    private folded: boolean
+  ) {
+    super();
+  }
+
+  eq(other: HeadingFoldWidget): boolean {
+    return other.lineFrom === this.lineFrom && other.folded === this.folded;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `cm-lp-fold-btn${this.folded ? " is-folded" : ""}`;
+    btn.textContent = this.folded ? "▸" : "▾";
+    btn.setAttribute("aria-label", this.folded ? "Unfold section" : "Fold section");
+    btn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const doc = view.state.doc;
+      if (this.lineFrom > doc.length) return;
+      const line = doc.lineAt(this.lineFrom);
+      const existing = findFoldRangeOnLine(view.state, line.from, line.to);
+      if (existing) {
+        view.dispatch({ effects: unfoldEffect.of(existing) });
+        return;
+      }
+      const range = foldable(view.state, line.from, line.to);
+      if (range) {
+        view.dispatch({ effects: foldEffect.of(range) });
+      }
+    });
+    return btn;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
   }
 }
 
@@ -715,7 +791,9 @@ class ImageWidget extends WidgetType {
     private rawSrc: string,
     private alt: string,
     private resolvedSrc: string,
-    private onOpenLightbox: (src: string) => void
+    private onOpenLightbox: (src: string) => void,
+    private width: string | null = null,
+    private sourceFrom: number | null = null
   ) {
     super();
   }
@@ -724,18 +802,30 @@ class ImageWidget extends WidgetType {
     return (
       other.rawSrc === this.rawSrc &&
       other.alt === this.alt &&
-      other.resolvedSrc === this.resolvedSrc
+      other.resolvedSrc === this.resolvedSrc &&
+      other.width === this.width &&
+      other.sourceFrom === this.sourceFrom
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement("span");
     wrap.className = "cm-lp-image-wrap";
+    if (this.width) {
+      wrap.style.width = /^\d+$/.test(this.width) ? `${this.width}px` : this.width;
+    }
     const img = document.createElement("img");
     img.className = "cm-lp-image";
     img.src = this.resolvedSrc;
     img.alt = this.alt;
     img.title = this.alt || this.rawSrc;
+    img.dataset.rawSrc = this.rawSrc;
+    if (this.sourceFrom !== null) {
+      img.dataset.imgFrom = String(this.sourceFrom);
+    }
+    if (this.width) {
+      img.style.width = "100%";
+    }
     img.addEventListener("load", () => {
       if (wrap.isConnected) {
         view.requestMeasure();
@@ -1072,6 +1162,15 @@ function buildViewportInlineDecorations(
           if (level >= 1 && level <= 6) {
             const line = doc.lineAt(node.from);
             decos.push(Decoration.line({ class: `cm-lp-h cm-lp-h${level}` }).range(line.from));
+            const existingFold = findFoldRangeOnLine(state, line.from, line.to);
+            if (existingFold || foldable(state, line.from, line.to)) {
+              decos.push(
+                Decoration.widget({
+                  widget: new HeadingFoldWidget(line.from, existingFold !== null),
+                  side: -1,
+                }).range(line.from)
+              );
+            }
           }
         } else if (node.name === "HeaderMark") {
           const line = doc.lineAt(node.from);
@@ -1171,7 +1270,14 @@ function buildViewportInlineDecorations(
                 node.from,
                 node.to,
                 Decoration.replace({
-                  widget: new ImageWidget(rawSrc, inlineMatch[1], resolved, deps.onOpenImageLightbox),
+                  widget: new ImageWidget(
+                    rawSrc,
+                    inlineMatch[1],
+                    resolved,
+                    deps.onOpenImageLightbox,
+                    null,
+                    node.from
+                  ),
                 })
               );
             } else {
@@ -1233,6 +1339,30 @@ function buildViewportInlineDecorations(
       const extMatches = findInlineExtMatches(line.text, line.from, lineCodeSpans);
 
       for (const em of extMatches) {
+        if (em.kind === "htmlImg") {
+          if (!isRangeRevealed(em.from, em.to)) {
+            const parsed = parseInlineHtmlImgTag(em.inner);
+            if (parsed) {
+              const resolved = resolveMarkdownImageSrc(parsed.src, docPath);
+              addReplace(
+                em.from,
+                em.to,
+                Decoration.replace({
+                  widget: new ImageWidget(
+                    parsed.src,
+                    parsed.alt,
+                    resolved,
+                    deps.onOpenImageLightbox,
+                    parsed.width,
+                    em.from
+                  ),
+                })
+              );
+            }
+          }
+          continue;
+        }
+
         if (em.kind === "tag") {
           decos.push(Decoration.mark({ class: "cm-lp-tag" }).range(em.from, em.to));
           continue;
@@ -1465,7 +1595,12 @@ export function createLivePreviewExtension(deps: LivePreviewDeps): Extension {
           update.startState.readOnly !== update.state.readOnly ||
           syntaxTree(update.startState) !== syntaxTree(update.state) ||
           update.transactions.some((tr) =>
-            tr.effects.some((e) => e.is(refreshLivePreviewEffect))
+            tr.effects.some(
+              (e) =>
+                e.is(refreshLivePreviewEffect) ||
+                e.is(foldEffect) ||
+                e.is(unfoldEffect)
+            )
           )
         ) {
           this.wasComposing = false;

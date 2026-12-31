@@ -913,7 +913,28 @@ html[data-theme="dark"] .icon-btn.active {
 }
 
 .workspace.view-wysiwyg .editor-pane .cm-gutters {
-  display: none;
+  background: transparent;
+  border-right: 1px solid var(--border-light);
+}
+
+.workspace.view-wysiwyg .editor-pane .cm-foldGutter {
+  display: none !important;
+}
+
+.cm-foldPlaceholder {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-muted);
+  padding: 0 6px;
+  margin: 0 4px;
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.cm-foldPlaceholder:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
 }
 
 .workspace.view-wysiwyg .editor-pane .cm-content {
@@ -2024,8 +2045,42 @@ html[data-theme="dark"] .icon-btn.active {
 
 /* Live Preview (WYSIWYG) styles */
 .cm-lp-h {
+  position: relative;
   font-weight: 700;
   line-height: 1.35;
+}
+.cm-lp-fold-btn {
+  position: absolute;
+  left: -24px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+  user-select: none;
+}
+.cm-lp-h:hover .cm-lp-fold-btn,
+.cm-lp-fold-btn:focus-visible {
+  opacity: 0.78;
+}
+.cm-lp-fold-btn:hover {
+  opacity: 1;
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.cm-lp-fold-btn.is-folded {
+  opacity: 1;
+  color: var(--accent);
 }
 .cm-lp-h1 {
   font-size: 1.85em;
