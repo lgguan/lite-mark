@@ -2,6 +2,15 @@
 
 All notable changes to **LiteMark** are documented in this file.
 
+## [1.4.0] - 2026-12-31
+
+### Added
+- **One-Click Lightweight Document Format (`Alt+Shift+F`)**: Safely formats the active Markdown document in a single undoable transaction—skipping YAML frontmatter and fenced code blocks while aligning all GFM tables, normalizing ATX heading spacing, collapsing excess blank lines, and preserving intentional 2-space hard line breaks.
+- **Move Section Up / Down (`Alt+Shift+↑` / `Alt+Shift+↓`)**: Swap the current ATX heading section (including nested subsections and body) with its previous or next sibling section while preserving cursor position and respecting parent heading boundaries.
+
+### Docs
+- Updated `README.md` to cover all features shipped through `v1.4.0`.
+
 ## [1.3.0] - 2026-12-31
 
 ### Added

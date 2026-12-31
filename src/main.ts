@@ -11,6 +11,8 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { EditorAppearance, EditorManager, FloatingSelectionInfo } from "./editor/editorManager";
 import { rewriteImageWidthInDoc } from "./editor/imageResize";
+import { formatMarkdownDocument } from "./editor/markdownFormat";
+import { computeMoveSectionChange } from "./editor/sectionMove";
 import { openSublimeSearch } from "./editor/searchPanel";
 import {
   flushActiveTableCell,
@@ -2405,6 +2407,42 @@ class LiteMarkApp {
       case "edit:goto-line": {
         const maxLines = this.editor.view.state.doc.lines;
         this.palette.openGotoLine(maxLines, this.cursorPos.line);
+        break;
+      }
+      case "edit:format-document": {
+        if (!active || active.readOnly) break;
+        flushActiveTableCell(this.editor.view);
+        const raw = this.editor.view.state.doc.toString();
+        const formatted = formatMarkdownDocument(raw);
+        if (formatted !== raw) {
+          const prevCursor = Math.min(this.editor.view.state.selection.main.head, formatted.length);
+          this.editor.view.dispatch({
+            changes: { from: 0, to: raw.length, insert: formatted },
+            selection: { anchor: prevCursor },
+            userEvent: "input",
+          });
+        }
+        break;
+      }
+      case "edit:move-section-up":
+      case "edit:move-section-down": {
+        if (!active || active.readOnly) break;
+        flushActiveTableCell(this.editor.view);
+        const docText = this.editor.view.state.doc.toString();
+        const cursor = this.editor.view.state.selection.main.head;
+        const change = computeMoveSectionChange(
+          docText,
+          cursor,
+          cmd === "edit:move-section-up" ? "up" : "down"
+        );
+        if (change) {
+          this.editor.view.dispatch({
+            changes: { from: change.from, to: change.to, insert: change.insert },
+            selection: { anchor: change.nextCursor },
+            scrollIntoView: true,
+            userEvent: "move",
+          });
+        }
         break;
       }
       case "nav:back":
