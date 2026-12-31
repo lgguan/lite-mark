@@ -300,40 +300,48 @@ export class TocOutlineController {
     });
     document.getElementById("btn-lb-download-svg")?.addEventListener("click", async (e) => {
       e.stopPropagation();
-      if (!this.lightboxSvgMarkup) return;
+      const svgMarkup = this.lightboxSvgMarkup;
+      if (!svgMarkup) return;
+      const btn = e.currentTarget as HTMLButtonElement | null;
+      if (btn?.disabled) return;
+      if (btn) btn.disabled = true;
       try {
         const outputPath = await save({
           defaultPath: "mermaid-diagram.svg",
           filters: [{ name: "SVG", extensions: ["svg"] }],
         });
         if (!outputPath) return;
-        const svgContent = /xmlns\s*=/.test(this.lightboxSvgMarkup)
-          ? this.lightboxSvgMarkup
-          : this.lightboxSvgMarkup.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+        const svgContent = /<svg\b[^>]*\bxmlns\s*=/i.test(svgMarkup)
+          ? svgMarkup
+          : svgMarkup.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
         await invoke("export_svg", { outputPath, svgContent });
       } catch (err) {
         await message(t("dialog.saveFail", { err: String(err) }), {
           title: t("export.failTitle"),
           kind: "error",
         });
+      } finally {
+        if (btn) btn.disabled = false;
       }
     });
     document.getElementById("btn-lb-download-png")?.addEventListener("click", async (e) => {
       e.stopPropagation();
-      if (!this.lightboxSvgMarkup) return;
+      const svgMarkup = this.lightboxSvgMarkup;
+      if (!svgMarkup) return;
       const btn = e.currentTarget as HTMLButtonElement | null;
+      if (btn?.disabled) return;
+      if (btn) btn.disabled = true;
+      const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+      const targetWidth = Math.max(
+        480,
+        Math.min(2400, Math.round(this.lightboxBaseWidth * this.lightboxScale) + 48)
+      );
       try {
         const outputPath = await save({
           defaultPath: "mermaid-diagram.png",
           filters: [{ name: "PNG", extensions: ["png"] }],
         });
         if (!outputPath) return;
-        if (btn) btn.disabled = true;
-        const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-        const targetWidth = Math.max(
-          480,
-          Math.min(2400, Math.round(this.lightboxBaseWidth * this.lightboxScale) + 48)
-        );
         const stylesCss = `
           html, body { margin: 0 !important; padding: 0 !important; min-height: 0 !important; height: auto !important; }
           main.markdown-body { max-width: none !important; width: 100% !important; margin: 0 !important; padding: 24px !important; box-sizing: border-box !important; }
@@ -344,7 +352,7 @@ export class TocOutlineController {
           outputPath,
           payload: {
             title: "mermaid-diagram",
-            bodyHtml: `<div class="lm-mermaid-export">${this.lightboxSvgMarkup}</div>`,
+            bodyHtml: `<div class="lm-mermaid-export">${svgMarkup}</div>`,
             stylesCss,
             theme,
             docPath: null,
