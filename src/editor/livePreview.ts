@@ -37,6 +37,7 @@ import {
   rewriteDomImageSources,
 } from "../preview/previewRenderer";
 import { parseTableAtLine } from "./tableCommands";
+import { INLINE_TAG_REGEX, isValidInlineTagName } from "./fenceUtils";
 import { parseInlineHtmlImgTag } from "./imageResize";
 import {
   TableEditWidget,
@@ -336,13 +337,13 @@ export function findInlineExtMatches(
   }
 
   // Inline #tag pills (consistent with Preview .lm-inline-tag and Workspace Tags panel)
-  const tagRegex = /(^|[\s([（【,，、;；])#([^\s#`()[\]{}<>,，。、;；:：!?！？"'\\]+)/g;
+  const tagRegex = new RegExp(INLINE_TAG_REGEX.source, INLINE_TAG_REGEX.flags);
   let tagMatch: RegExpExecArray | null;
   while ((tagMatch = tagRegex.exec(lineText)) !== null) {
     const lead = tagMatch[1];
-    const raw = tagMatch[2].replace(/[/-]+$/, "");
-    if (!raw || !/[\p{L}]/u.test(raw)) continue;
-    if (/^[0-9a-f]{3}$|^[0-9a-f]{4}$|^[0-9a-f]{6}$|^[0-9a-f]{8}$/i.test(raw)) continue;
+    if (lead === "(" && tagMatch.index > 0 && lineText[tagMatch.index - 1] === "]") continue;
+    const raw = isValidInlineTagName(tagMatch[2]);
+    if (!raw) continue;
     const hashOffset = tagMatch.index + lead.length;
     const from = lineFrom + hashOffset;
     const to = from + 1 + raw.length;

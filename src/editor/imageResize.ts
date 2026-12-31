@@ -1,4 +1,5 @@
 import { formatMarkdownImageSnippet } from "../preview/previewRenderer";
+import { FenceState, isFenceClose, maskInlineCodeSpans, matchFenceOpen } from "./fenceUtils";
 
 export interface ParsedHtmlImgTag {
   src: string;
@@ -24,10 +25,16 @@ function escapeHtmlAttr(str: string): string {
 }
 
 function readHtmlAttr(tag: string, name: string): string | null {
-  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + "`" + `/]+))`, "i");
-  const m = tag.match(re);
-  if (!m) return null;
-  return decodeBasicHtmlEntities(m[1] ?? m[2] ?? m[3] ?? "");
+  const inner = tag.replace(/^<img\b/i, "").replace(/\/?>$/, "");
+  const attrRe = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))/g;
+  const target = name.toLowerCase();
+  let m: RegExpExecArray | null;
+  while ((m = attrRe.exec(inner)) !== null) {
+    if (m[1].toLowerCase() === target) {
+      return decodeBasicHtmlEntities(m[2] ?? m[3] ?? m[4] ?? "");
+    }
+  }
+  return null;
 }
 
 /** Parse a single-line HTML `<img ...>` tag into src/alt/width. */
@@ -82,44 +89,50 @@ function findImageOccurrencesOutsideFences(docText: string): ImageOccurrence[] {
   const occurrences: ImageOccurrence[] = [];
   const lines = docText.split("\n");
   let offset = 0;
-  let activeFence: { char: "`" | "~"; len: number } | null = null;
+  let activeFence: FenceState | null = null;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const lineText = line.endsWith("\r") ? line.slice(0, -1) : line;
 
     if (activeFence) {
-      const closeM = lineText.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/);
-      if (closeM && closeM[1][0] === activeFence.char && closeM[1].length >= activeFence.len) {
+      if (isFenceClose(lineText, activeFence)) {
         activeFence = null;
       }
       offset += line.length + 1;
       continue;
     }
 
-    const openM = lineText.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
-    if (openM && !(openM[1][0] === "`" && lineText.slice(openM[0].length).includes("`"))) {
-      activeFence = { char: openM[1][0] as "`" | "~", len: openM[1].length };
+    const openFence = matchFenceOpen(lineText);
+    if (openFence) {
+      activeFence = openFence;
       offset += line.length + 1;
       continue;
     }
 
-    // Markdown inline image: ![alt](src) or ![alt](<src> "title")
-    const mdImgRe = /!\[([^\]]*)\]\((?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"]*")?\)/g;
+    const scanText = maskInlineCodeSpans(lineText);
+
+    // Markdown inline image: match on masked text to ignore inline code, then extract alt/src from original lineText
+    const mdImgRe = /!\[([^\]]*)\]\((?:<([^>\n]+)>|((?:[^\s()]+|\([^\s()]*\))+))(?:\s+"[^"]*")?\)/g;
     let m: RegExpExecArray | null;
-    while ((m = mdImgRe.exec(lineText)) !== null) {
+    while ((m = mdImgRe.exec(scanText)) !== null) {
+      const origSlice = lineText.slice(m.index, m.index + m[0].length);
+      const origMatch = origSlice.match(
+        /^!\[([^\]]*)\]\((?:<([^>\n]+)>|((?:[^\s()]+|\([^\s()]*\))+))(?:\s+"[^"]*")?\)$/
+      );
       occurrences.push({
         from: offset + m.index,
         to: offset + m.index + m[0].length,
-        alt: m[1] ?? "",
-        src: m[2] ?? m[3] ?? "",
+        alt: origMatch ? origMatch[1] ?? "" : m[1] ?? "",
+        src: origMatch ? origMatch[2] ?? origMatch[3] ?? "" : m[2] ?? m[3] ?? "",
       });
     }
 
     // HTML inline <img> tag
     const htmlImgRe = /<img\b[^>]*\/?>/gi;
-    while ((m = htmlImgRe.exec(lineText)) !== null) {
-      const parsed = parseInlineHtmlImgTag(m[0]);
+    while ((m = htmlImgRe.exec(scanText)) !== null) {
+      const origSlice = lineText.slice(m.index, m.index + m[0].length);
+      const parsed = parseInlineHtmlImgTag(origSlice);
       if (parsed) {
         occurrences.push({
           from: offset + m.index,

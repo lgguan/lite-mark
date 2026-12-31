@@ -2,6 +2,7 @@ import { syntaxTree } from "@codemirror/language";
 import { EditorSelection, TransactionSpec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { t } from "../i18n";
+import { FenceState, isFenceClose, matchFenceOpen } from "./fenceUtils";
 
 export type AlertType = "NOTE" | "TIP" | "IMPORTANT" | "WARNING" | "CAUTION";
 
@@ -419,7 +420,7 @@ export function insertHorizontalRule(view: EditorView): boolean {
  */
 export function handleSmartEnter(view: EditorView): boolean {
   const { state } = view;
-  if (state.readOnly) return false;
+  if (state.readOnly || state.selection.ranges.length > 1) return false;
   const sel = state.selection.main;
   if (!sel.empty) {
     return false;
@@ -462,7 +463,7 @@ export function handleSmartEnter(view: EditorView): boolean {
     return insertNewLineWithPrefix(view, sel.from, prefix);
   }
 
-  // Ordered list
+  // Ordered list (auto-renumber subsequent sibling items in the same list)
   const orderedMatch = text.match(/^(\s*)(\d+)\.\s+(.*)$/);
   if (orderedMatch) {
     const [, indent, numStr, body] = orderedMatch;
@@ -470,7 +471,48 @@ export function handleSmartEnter(view: EditorView): boolean {
       return clearPrefixLine(view, line.from, line.to);
     }
     const nextNum = parseInt(numStr, 10) + 1;
-    return insertNewLineWithPrefix(view, sel.from, `${indent}${nextNum}. `);
+    const insert = `\n${indent}${nextNum}. `;
+    const changes: Array<{ from: number; to: number; insert: string }> = [
+      { from: sel.from, to: sel.from, insert },
+    ];
+    let expected = nextNum + 1;
+    let activeFence: FenceState | null = null;
+    for (let ln = line.number + 1; ln <= state.doc.lines; ln++) {
+      const cur = state.doc.line(ln);
+      if (activeFence) {
+        if (isFenceClose(cur.text, activeFence)) activeFence = null;
+        continue;
+      }
+      const openedFence = matchFenceOpen(cur.text);
+      if (openedFence) {
+        activeFence = openedFence;
+        continue;
+      }
+      if (cur.text.trim() === "") break;
+      const m = cur.text.match(/^(\s*)(\d+)\.\s+/);
+      if (m && m[1] === indent) {
+        if (parseInt(m[2], 10) !== expected) {
+          const numFrom = cur.from + indent.length;
+          changes.push({
+            from: numFrom,
+            to: numFrom + m[2].length,
+            insert: String(expected),
+          });
+        }
+        expected++;
+      } else if (cur.text.startsWith(indent) && cur.text.length > indent.length && /^\s/.test(cur.text[indent.length])) {
+        // Deeper-indented nested list item or continuation line: keep scanning
+        continue;
+      } else {
+        break;
+      }
+    }
+    view.dispatch({
+      changes,
+      selection: EditorSelection.cursor(sel.from + insert.length),
+      userEvent: "input",
+    });
+    return true;
   }
 
   // Blockquote

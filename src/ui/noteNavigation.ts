@@ -147,6 +147,8 @@ export class NoteNavigationController {
   private tagsToken = 0;
   private expandedTag: string | null = null;
   private lastTagGroups: WorkspaceTagGroup[] = [];
+  private cachedDiskTagGroups: WorkspaceTagGroup[] | null = null;
+  private cachedDiskTagWsDir: string | null = null;
 
   private elSection = document.getElementById("backlinks-section");
   private elToggleBtn = document.getElementById("btn-backlinks-toggle") as HTMLButtonElement | null;
@@ -589,6 +591,7 @@ export class NoteNavigationController {
         kind: "info",
       });
       this.scheduleBacklinksRefresh(true);
+      this.scheduleTagsRefresh(true);
     }
 
     return { filesModified, replacements };
@@ -684,7 +687,7 @@ export class NoteNavigationController {
     this.elTagsToggleBtn?.setAttribute("aria-expanded", String(!this.tagsCollapsed));
   }
 
-  public scheduleTagsRefresh(immediate = false): void {
+  public scheduleTagsRefresh(immediate = false, invalidateDisk = immediate): void {
     if (!this.elTagsSection || !this.elTagsList || !this.elTagsCount) return;
     if (this.tagsTimer !== null) {
       window.clearTimeout(this.tagsTimer);
@@ -692,7 +695,10 @@ export class NoteNavigationController {
     }
 
     const wsDir = this.deps.getWorkspaceDir();
-    if (!this.deps.isTocVisible() && !immediate) return;
+    if (invalidateDisk) {
+      this.cachedDiskTagGroups = null;
+    }
+    if (!this.deps.isTocVisible() || this.tagsCollapsed) return;
 
     const token = ++this.tagsToken;
     this.tagsTimer = window.setTimeout(() => {
@@ -730,12 +736,18 @@ export class NoteNavigationController {
           }
         }
 
-        // 2. Merge closed workspace disk files when a workspace is open
+        // 2. Merge closed workspace disk files (cached per workspace until save/rename/FS change)
         if (wsDir) {
           try {
-            const diskGroups = await invoke<WorkspaceTagGroup[]>("find_workspace_tags", {
-              rootPath: wsDir,
-            });
+            let diskGroups =
+              this.cachedDiskTagWsDir === wsDir ? this.cachedDiskTagGroups : null;
+            if (!diskGroups) {
+              diskGroups = await invoke<WorkspaceTagGroup[]>("find_workspace_tags", {
+                rootPath: wsDir,
+              });
+              this.cachedDiskTagWsDir = wsDir;
+              this.cachedDiskTagGroups = diskGroups;
+            }
             for (const g of diskGroups) {
               const key = g.tag.toLowerCase();
               for (const hit of g.hits) {
@@ -814,12 +826,15 @@ export class NoteNavigationController {
             btn.appendChild(snip);
           }
           btn.addEventListener("click", () => {
-            this.recordCurrentPosition();
             if (hit.path.startsWith("tab:")) {
-              this.deps.activateTab(hit.path.slice(4));
+              const targetTabId = hit.path.slice(4);
+              if (!this.deps.store.tabs.some((tab) => tab.id === targetTabId)) return;
+              this.recordCurrentPosition();
+              this.deps.activateTab(targetTabId);
               this.deps.getEditor().jumpToLine(hit.line);
               this.recordCurrentPosition();
             } else {
+              this.recordCurrentPosition();
               void this.deps.openFilePath(hit.path, { line: hit.line }).then(() => {
                 this.recordCurrentPosition();
               });
@@ -840,8 +855,10 @@ export class NoteNavigationController {
     const normOld = normalizePathKey(oldPath);
     const normNew = normalizePathKey(newPath);
 
+    this.deps.flushActiveTableCell?.();
+
     // 1. Check all open tabs in memory (catches unsaved edits and works even without a workspace folder)
-    const openCandidates: Array<{ tab: TabDoc; curText: string; nextText: string; count: number }> = [];
+    const openCandidates: Array<{ tabId: string; count: number }> = [];
     const openPathKeys = new Set<string>();
     for (const tab of this.deps.store.tabs) {
       if (tab.filePath) openPathKeys.add(normalizePathKey(tab.filePath));
@@ -851,9 +868,15 @@ export class NoteNavigationController {
         if (key === normOld || key === normNew) continue;
       }
       const curText = this.deps.getTabText(tab);
-      const { nextText, count } = rewriteNoteLinksInText(curText, oldPath, newPath, wsDir);
+      const { nextText, count } = rewriteNoteLinksInText(
+        curText,
+        oldPath,
+        newPath,
+        wsDir,
+        tab.filePath
+      );
       if (count > 0 && nextText !== curText) {
-        openCandidates.push({ tab, curText, nextText, count });
+        openCandidates.push({ tabId: tab.id, count });
       }
     }
 
@@ -877,7 +900,10 @@ export class NoteNavigationController {
     const totalCount =
       openCandidates.reduce((acc, c) => acc + c.count, 0) + diskHits.length;
     const uniqueFiles = new Set<string>([
-      ...openCandidates.map((c) => (c.tab.filePath ? normalizePathKey(c.tab.filePath) : `tab:${c.tab.id}`)),
+      ...openCandidates.map((c) => {
+        const tab = this.deps.store.tabs.find((t) => t.id === c.tabId);
+        return tab?.filePath ? normalizePathKey(tab.filePath) : `tab:${c.tabId}`;
+      }),
       ...diskHits.map((h) => normalizePathKey(h.path)),
     ]).size;
 
@@ -905,22 +931,32 @@ export class NoteNavigationController {
     const compareInfo = this.deps.getCompareEditor?.();
 
     for (const item of openCandidates) {
-      const { tab, curText, nextText, count } = item;
+      const tab = this.deps.store.tabs.find((t) => t.id === item.tabId);
+      if (!tab || tab.readOnly) continue;
+      const freshText = this.deps.getTabText(tab);
+      const { nextText, count } = rewriteNoteLinksInText(
+        freshText,
+        oldPath,
+        newPath,
+        wsDir,
+        tab.filePath
+      );
+      if (count === 0 || nextText === freshText) continue;
       filesModified += 1;
       replacements += count;
       if (tab.id === mountedTabId) {
         this.deps.getEditor().view.dispatch({
-          changes: { from: 0, to: curText.length, insert: nextText },
+          changes: { from: 0, to: freshText.length, insert: nextText },
           userEvent: "input",
         });
       } else if (compareInfo && tab.id === compareInfo.mountedTabId) {
         compareInfo.editor.view.dispatch({
-          changes: { from: 0, to: curText.length, insert: nextText },
+          changes: { from: 0, to: freshText.length, insert: nextText },
           userEvent: "input",
         });
       } else {
         const nextState = tab.editorState.update({
-          changes: { from: 0, to: curText.length, insert: nextText },
+          changes: { from: 0, to: freshText.length, insert: nextText },
         }).state;
         tab.editorState = nextState;
         tab.isDirty = nextState.doc.toString() !== tab.savedContent;
@@ -933,11 +969,13 @@ export class NoteNavigationController {
       this.deps.onTabsDirtyChanged();
     }
 
+    let failedFiles: string[] = [];
     if (inWorkspace && wsDir && diskHits.length > 0) {
       try {
         const diskRes = await invoke<{
           filesModified: number;
           replacements: number;
+          failedFiles?: string[];
         }>("rewrite_workspace_note_links", {
           rootPath: wsDir,
           oldPath,
@@ -946,12 +984,22 @@ export class NoteNavigationController {
         });
         filesModified += diskRes.filesModified;
         replacements += diskRes.replacements;
+        if (diskRes.failedFiles?.length) {
+          failedFiles = diskRes.failedFiles;
+        }
       } catch (err) {
         await message(String(err), { title: "LiteMark", kind: "error" });
       }
     }
 
-    if (replacements > 0) {
+    if (failedFiles.length > 0) {
+      await message(
+        `${t("rename.updateLinksDone", { files: filesModified, count: replacements })}\n\n${failedFiles.join("\n")}`,
+        { title: "LiteMark", kind: "warning" }
+      );
+      this.scheduleBacklinksRefresh(true);
+      this.scheduleTagsRefresh(true);
+    } else if (replacements > 0) {
       await message(t("rename.updateLinksDone", { files: filesModified, count: replacements }), {
         title: "LiteMark",
         kind: "info",

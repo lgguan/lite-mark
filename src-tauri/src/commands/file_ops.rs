@@ -70,6 +70,7 @@ pub struct WorkspaceReplaceResult {
     pub files_modified: usize,
     pub replacements: usize,
     pub modified_paths: Vec<String>,
+    pub failed_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -859,21 +860,29 @@ fn strip_note_ext(name: &str) -> &str {
 
 fn line_references_note(
     line: &str,
+    file_dir_lower: &str,
+    target_abs_lower: &str,
     target_filename: &str,
     target_stem: &str,
     target_rel_path: &str,
     target_rel_stem: &str,
 ) -> bool {
-    let lower = line.to_lowercase();
+    let code_spans = inline_code_byte_spans(line);
 
-    // 1. Check [[Wiki]] links
-    let mut scan = lower.as_str();
-    while let Some(open) = scan.find("[[") {
-        let after = &scan[open + 2..];
-        let Some(close) = after.find("]]") else {
+    // 1. Check [[Wiki]] links (outside inline code)
+    let mut pos = 0usize;
+    while let Some(rel_open) = line[pos..].find("[[") {
+        let open = pos + rel_open;
+        if offset_in_spans(&code_spans, open) {
+            pos = open + 2;
+            continue;
+        }
+        let inner_start = open + 2;
+        let Some(rel_close) = line[inner_start..].find("]]") else {
             break;
         };
-        let raw_inner = &after[..close];
+        let close = inner_start + rel_close;
+        let raw_inner = &line[inner_start..close];
         let target_part = raw_inner
             .split('|')
             .next()
@@ -882,7 +891,8 @@ fn line_references_note(
             .next()
             .unwrap_or("")
             .trim()
-            .replace('\\', "/");
+            .replace('\\', "/")
+            .to_lowercase();
         let clean = strip_note_ext(target_part.trim_start_matches("./"));
         if !clean.is_empty()
             && (clean == target_stem
@@ -891,42 +901,52 @@ fn line_references_note(
         {
             return true;
         }
-        scan = &after[close + 2..];
+        pos = close + 2;
     }
 
-    // 2. Check standard Markdown [text](dest) links
-    let mut md_scan = lower.as_str();
-    while let Some(open) = md_scan.find("](") {
-        let after = &md_scan[open + 2..];
-        let Some(close) = after.find(')') else {
-            break;
+    // 2. Check standard Markdown [text](dest) links (outside inline code, directory-aware)
+    let mut mpos = 0usize;
+    while let Some(rel_open) = line[mpos..].find("](") {
+        let open = mpos + rel_open;
+        let dest_start = open + 2;
+        if offset_in_spans(&code_spans, open) {
+            mpos = dest_start;
+            continue;
+        }
+        let Some(rel_close) = find_md_link_close(&line[dest_start..]) else {
+            mpos = dest_start;
+            continue;
         };
-        let raw_dest = after[..close].trim();
-        let dest_part = if let Some(stripped) = raw_dest.strip_prefix('<') {
-            stripped.split('>').next().unwrap_or("")
+        let close = dest_start + rel_close;
+        let raw_dest = &line[dest_start..close];
+        let (dest_only, _) = split_md_dest_and_title(raw_dest);
+        let wrapped_angle = dest_only.starts_with('<') && dest_only.ends_with('>');
+        let inner_dest = if wrapped_angle {
+            &dest_only[1..dest_only.len() - 1]
         } else {
-            raw_dest.split_whitespace().next().unwrap_or("")
+            dest_only
         };
-        let dest_no_anchor = dest_part
-            .split('#')
-            .next()
-            .unwrap_or("")
+        let path_part = inner_dest.split('#').next().unwrap_or("");
+        let lower_path = percent_decode_bytes(path_part)
             .replace('\\', "/")
-            .replace("%20", " ");
-        if !dest_no_anchor.starts_with("http://")
-            && !dest_no_anchor.starts_with("https://")
-            && !dest_no_anchor.starts_with("mailto:")
+            .to_lowercase();
+        if !lower_path.is_empty()
+            && !lower_path.starts_with("http://")
+            && !lower_path.starts_with("https://")
+            && !lower_path.starts_with("mailto:")
         {
-            let trimmed = dest_no_anchor.trim_start_matches("./");
-            if trimmed == target_filename
-                || trimmed == target_rel_path
-                || trimmed.ends_with(&format!("/{target_filename}"))
-                || trimmed.ends_with(&format!("/{target_rel_path}"))
-            {
+            let resolved_lower = resolve_lexical_norm_path(file_dir_lower, &lower_path);
+            let trimmed = lower_path.trim_start_matches("./");
+            let matches_target = if !file_dir_lower.is_empty() {
+                resolved_lower == target_abs_lower
+            } else {
+                trimmed == target_filename || trimmed == target_rel_path
+            };
+            if matches_target {
                 return true;
             }
         }
-        md_scan = &after[close + 1..];
+        mpos = close + 1;
     }
 
     false
@@ -937,10 +957,6 @@ pub fn find_workspace_backlinks_in_dir(
     target_path: &str,
 ) -> Result<Vec<WorkspaceSearchHit>, String> {
     let target_norm = target_path.replace('\\', "/").to_lowercase();
-    let root_norm = root_path
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_lowercase();
     let target_filename = target_norm
         .rsplit('/')
         .next()
@@ -950,17 +966,17 @@ pub fn find_workspace_backlinks_in_dir(
         return Ok(Vec::new());
     }
     let target_stem = strip_note_ext(&target_filename).to_string();
-    let target_rel_path = target_norm
-        .strip_prefix(&format!("{root_norm}/"))
-        .unwrap_or(&target_filename)
-        .to_string();
+    let target_rel_path = strip_root_prefix_case_insensitive(root_path, target_path)
+        .map(|s| s.to_lowercase())
+        .unwrap_or_else(|| target_filename.clone());
     let target_rel_stem = strip_note_ext(&target_rel_path).to_string();
 
     let files = list_workspace_files_recursive_sync(root_path, Some(2000))?;
     let mut hits: Vec<WorkspaceSearchHit> = Vec::new();
 
     for file in files {
-        if file.path.replace('\\', "/").to_lowercase() == target_norm {
+        let f_lower = file.path.replace('\\', "/").to_lowercase();
+        if f_lower == target_norm {
             continue;
         }
         if let Ok(meta) = fs::metadata(&file.path) {
@@ -972,9 +988,16 @@ pub fn find_workspace_backlinks_in_dir(
             continue;
         };
         let (text, _, _) = decode_markdown_bytes(&bytes);
+        let file_dir_lower = f_lower.rfind('/').map(|i| &f_lower[..i]).unwrap_or("");
+        let mut active_fence: Option<(char, usize)> = None;
         for (idx, line_str) in text.lines().enumerate() {
+            if update_fence_state(line_str, &mut active_fence) || active_fence.is_some() {
+                continue;
+            }
             if line_references_note(
                 line_str,
+                file_dir_lower,
+                &target_norm,
                 &target_filename,
                 &target_stem,
                 &target_rel_path,
@@ -1009,28 +1032,159 @@ pub async fn find_workspace_backlinks(
     .map_err(|e| format!("检索反向链接失败: {e}"))?
 }
 
+fn update_fence_state(line: &str, active: &mut Option<(char, usize)>) -> bool {
+    let trimmed_start = line.trim_start_matches([' ', '\t']);
+    let indent = line.len() - trimmed_start.len();
+    if indent > 3 {
+        return false;
+    }
+    let Some(first) = trimmed_start.chars().next() else {
+        return false;
+    };
+    if first != '`' && first != '~' {
+        return false;
+    }
+    let run = trimmed_start.chars().take_while(|&c| c == first).count();
+    if run < 3 {
+        return false;
+    }
+    let rest = &trimmed_start[run..];
+    if let Some((open_ch, open_len)) = *active {
+        if first == open_ch && run >= open_len && rest.trim().is_empty() {
+            *active = None;
+            return true;
+        }
+        return false;
+    }
+    // CommonMark: backtick fence info string cannot contain backticks (prevents ```` ```inline``` ```` opening a fence)
+    if first == '`' && rest.contains('`') {
+        return false;
+    }
+    *active = Some((first, run));
+    true
+}
+
+fn inline_code_byte_spans(line: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let mut run = 1usize;
+            while i + run < bytes.len() && bytes[i + run] == b'`' {
+                run += 1;
+            }
+            let mut j = i + run;
+            let mut closed = None;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let mut crun = 1usize;
+                    while j + crun < bytes.len() && bytes[j + crun] == b'`' {
+                        crun += 1;
+                    }
+                    if crun == run {
+                        closed = Some(j + crun);
+                        break;
+                    }
+                    j += crun;
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some(end) = closed {
+                spans.push((i, end));
+                i = end;
+                continue;
+            }
+            i += run;
+        } else {
+            i += 1;
+        }
+    }
+    spans
+}
+
+fn offset_in_spans(spans: &[(usize, usize)], pos: usize) -> bool {
+    spans.iter().any(|&(s, e)| pos >= s && pos < e)
+}
+
+fn find_md_link_close(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'<' {
+        let angle_start = i;
+        i += 1;
+        let mut closed_angle = false;
+        while i < bytes.len() && bytes[i] != b'\n' {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+            } else if bytes[i] == b'>' {
+                i += 1;
+                closed_angle = true;
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        if !closed_angle {
+            i = angle_start + 1;
+        }
+    }
+    let mut paren_depth = 0usize;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if let Some(q) = in_quote {
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            // Only enter title quote mode after whitespace so apostrophes like `don't.md` don't break parsing
+            b'"' | b'\'' if i > 0 && bytes[i - 1].is_ascii_whitespace() => in_quote = Some(b),
+            b'(' => paren_depth += 1,
+            b')' => {
+                if paren_depth == 0 {
+                    return Some(i);
+                }
+                paren_depth -= 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn is_tag_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '/')
 }
 
 fn extract_tags_from_line(line: &str) -> Vec<String> {
     let mut tags = Vec::new();
+    let code_spans = inline_code_byte_spans(line);
     let chars: Vec<(usize, char)> = line.char_indices().collect();
     let mut i = 0usize;
-    let mut in_code = false;
 
     while i < chars.len() {
-        let (_, ch) = chars[i];
-        if ch == '`' {
-            in_code = !in_code;
-            i += 1;
-            continue;
-        }
-        if !in_code && ch == '#' {
-            // Require `#` at line start or after whitespace/opening bracket/CJK punctuation (avoids URL#anchor)
+        let (byte_pos, ch) = chars[i];
+        if ch == '#' && !offset_in_spans(&code_spans, byte_pos) {
+            // Require `#` at line start or after whitespace/opening bracket/CJK punctuation (avoids URL#anchor and `[text](#anchor)`)
             let prev_ok = i == 0 || {
                 let prev = chars[i - 1].1;
-                prev.is_whitespace() || matches!(prev, '(' | '[' | '（' | '【' | ',' | '，' | '、' | ';' | '；')
+                let is_md_anchor = prev == '(' && i >= 2 && chars[i - 2].1 == ']';
+                !is_md_anchor
+                    && (prev.is_whitespace()
+                        || matches!(prev, '(' | '[' | '（' | '【' | ',' | '，' | '、' | ';' | '；'))
             };
             if prev_ok && i + 1 < chars.len() {
                 let next_ch = chars[i + 1].1;
@@ -1075,29 +1229,26 @@ pub fn find_workspace_tags_in_dir(root_path: &str) -> Result<Vec<WorkspaceTagGro
             continue;
         };
         let (text, _, _) = decode_markdown_bytes(&bytes);
-        let mut in_fence = false;
-        let mut in_frontmatter = false;
+        let lines_vec: Vec<&str> = text.lines().collect();
+        let start_idx = if lines_vec.first().map(|l| l.trim()) == Some("---") {
+            lines_vec
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, l)| matches!(l.trim(), "---" | "..."))
+                .map(|(close_i, _)| close_i + 1)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let mut active_fence: Option<(char, usize)> = None;
         let mut seen_in_file: HashSet<String> = HashSet::new();
 
-        for (idx, line_str) in text.lines().enumerate() {
+        for (idx, line_str) in lines_vec.iter().enumerate().skip(start_idx) {
+            if update_fence_state(line_str, &mut active_fence) || active_fence.is_some() {
+                continue;
+            }
             let trimmed = line_str.trim();
-            if idx == 0 && trimmed == "---" {
-                in_frontmatter = true;
-                continue;
-            }
-            if in_frontmatter {
-                if trimmed == "---" {
-                    in_frontmatter = false;
-                }
-                continue;
-            }
-            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                in_fence = !in_fence;
-                continue;
-            }
-            if in_fence {
-                continue;
-            }
 
             for tag in extract_tags_from_line(line_str) {
                 let key = tag.to_lowercase();
@@ -1141,8 +1292,86 @@ pub async fn find_workspace_tags(root_path: String) -> Result<Vec<WorkspaceTagGr
         .map_err(|e| format!("检索工作区标签失败: {e}"))?
 }
 
+fn resolve_lexical_norm_path(base_dir_norm: &str, rel_norm: &str) -> String {
+    let is_abs_rel = rel_norm.contains(':') || rel_norm.starts_with("//") || rel_norm.starts_with('/');
+    let source_prefix = if is_abs_rel { rel_norm } else { base_dir_norm };
+    let is_unc = source_prefix.starts_with("//");
+    let is_posix = !is_unc && source_prefix.starts_with('/');
+    let min_depth = if is_unc {
+        2
+    } else if is_posix {
+        0
+    } else {
+        1
+    };
+
+    let mut parts: Vec<&str> = if is_abs_rel {
+        Vec::new()
+    } else {
+        base_dir_norm
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    for seg in rel_norm.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if parts.len() > min_depth {
+                    parts.pop();
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("/");
+    if is_unc {
+        format!("//{joined}")
+    } else if is_posix {
+        format!("/{joined}")
+    } else {
+        joined
+    }
+}
+
+fn split_md_dest_and_title(raw_dest: &str) -> (&str, &str) {
+    let trimmed = raw_dest.trim();
+    if trimmed.starts_with('<') {
+        if let Some(gt) = trimmed.find('>') {
+            return (&trimmed[..=gt], &trimmed[gt + 1..]);
+        }
+    }
+    for (idx, ch) in trimmed.char_indices() {
+        if ch.is_whitespace() {
+            let rest = trimmed[idx..].trim_start();
+            if rest.starts_with('"') || rest.starts_with('\'') || rest.starts_with('(') {
+                return (&trimmed[..idx], &trimmed[idx..]);
+            }
+        }
+    }
+    (trimmed, "")
+}
+
+fn strip_root_prefix_case_insensitive(root_path: &str, target_path: &str) -> Option<String> {
+    let root_norm = root_path.replace('\\', "/");
+    let root_segs: Vec<&str> = root_norm.split('/').filter(|s| !s.is_empty()).collect();
+    let target_norm = target_path.replace('\\', "/");
+    let target_segs: Vec<&str> = target_norm.split('/').filter(|s| !s.is_empty()).collect();
+    if target_segs.len() <= root_segs.len() {
+        return None;
+    }
+    for (r, t) in root_segs.iter().zip(target_segs.iter()) {
+        if r.to_lowercase() != t.to_lowercase() {
+            return None;
+        }
+    }
+    Some(target_segs[root_segs.len()..].join("/"))
+}
+
 fn rewrite_note_links_on_line(
     line: &str,
+    file_dir_lower: &str,
+    old_abs_lower: &str,
     old_filename_lower: &str,
     old_stem_lower: &str,
     old_rel_path_lower: &str,
@@ -1152,13 +1381,19 @@ fn rewrite_note_links_on_line(
     new_rel_stem: &str,
 ) -> (String, usize) {
     let mut count = 0usize;
+    let code_spans_orig = inline_code_byte_spans(line);
 
-    // 1. Rewrite [[Wiki]] links
+    // 1. Rewrite [[Wiki]] links (skip inline backtick spans)
     let mut after_wiki = String::with_capacity(line.len());
     let mut pos = 0usize;
     while let Some(rel_open) = line[pos..].find("[[") {
         let open = pos + rel_open;
         let inner_start = open + 2;
+        if offset_in_spans(&code_spans_orig, open) {
+            after_wiki.push_str(&line[pos..inner_start]);
+            pos = inner_start;
+            continue;
+        }
         let Some(rel_close) = line[inner_start..].find("]]") else {
             break;
         };
@@ -1202,52 +1437,66 @@ fn rewrite_note_links_on_line(
     }
     after_wiki.push_str(&line[pos..]);
 
-    // 2. Rewrite Markdown [text](dest) links
+    // 2. Rewrite Markdown [text](dest) links (skip inline code, support balanced parens & titles)
+    let code_spans_md = inline_code_byte_spans(&after_wiki);
     let mut final_line = String::with_capacity(after_wiki.len());
     let mut mpos = 0usize;
     while let Some(rel_open) = after_wiki[mpos..].find("](") {
         let open = mpos + rel_open;
         let dest_start = open + 2;
-        let Some(rel_close) = after_wiki[dest_start..].find(')') else {
-            break;
+        if offset_in_spans(&code_spans_md, open) {
+            final_line.push_str(&after_wiki[mpos..dest_start]);
+            mpos = dest_start;
+            continue;
+        }
+        let Some(rel_close) = find_md_link_close(&after_wiki[dest_start..]) else {
+            final_line.push_str(&after_wiki[mpos..dest_start]);
+            mpos = dest_start;
+            continue;
         };
         let close = dest_start + rel_close;
         let raw_dest = &after_wiki[dest_start..close];
-        let trimmed = raw_dest.trim();
-        let wrapped_angle = trimmed.starts_with('<') && trimmed.ends_with('>');
+        let (dest_only, title_suffix) = split_md_dest_and_title(raw_dest);
+        let wrapped_angle = dest_only.starts_with('<') && dest_only.ends_with('>');
         let inner_dest = if wrapped_angle {
-            &trimmed[1..trimmed.len() - 1]
+            &dest_only[1..dest_only.len() - 1]
         } else {
-            trimmed
+            dest_only
         };
         let (path_part, anchor_suffix) = match inner_dest.find('#') {
             Some(i) => (&inner_dest[..i], &inner_dest[i..]),
             None => (inner_dest, ""),
         };
-        let lower_path = path_part.replace('\\', "/").replace("%20", " ").to_lowercase();
+        let decoded_path = percent_decode_bytes(path_part).replace('\\', "/");
+        let lower_path = decoded_path.to_lowercase();
         let is_remote = lower_path.starts_with("http://")
             || lower_path.starts_with("https://")
             || lower_path.starts_with("mailto:");
 
         let mut next_dest: Option<String> = None;
         if !is_remote && !lower_path.is_empty() {
+            let resolved_lower = resolve_lexical_norm_path(file_dir_lower, &lower_path);
             let trimmed_rel = lower_path.trim_start_matches("./");
-            if trimmed_rel == old_filename_lower
-                || trimmed_rel == old_rel_path_lower
-                || trimmed_rel.ends_with(&format!("/{old_filename_lower}"))
-                || trimmed_rel.ends_with(&format!("/{old_rel_path_lower}"))
-            {
+            let matches_target = if !file_dir_lower.is_empty() {
+                resolved_lower == old_abs_lower
+            } else {
+                trimmed_rel == old_filename_lower || trimmed_rel == old_rel_path_lower
+            };
+            if matches_target {
                 let norm_orig = path_part.replace('\\', "/");
+                let safe_new_filename = new_filename.replace('%', "%25").replace('#', "%23");
                 let replaced_path = match norm_orig.rfind('/') {
-                    Some(slash_idx) => format!("{}{}", &norm_orig[..=slash_idx], new_filename),
-                    None => new_filename.to_string(),
+                    Some(slash_idx) => format!("{}{}", &norm_orig[..=slash_idx], safe_new_filename),
+                    None => safe_new_filename,
                 };
-                let encoded = if !wrapped_angle && replaced_path.contains(' ') {
-                    format!("<{replaced_path}{anchor_suffix}>")
-                } else if wrapped_angle {
-                    format!("<{replaced_path}{anchor_suffix}>")
+                let needs_angle = wrapped_angle
+                    || replaced_path.contains(' ')
+                    || replaced_path.contains('(')
+                    || replaced_path.contains(')');
+                let encoded = if needs_angle {
+                    format!("<{replaced_path}{anchor_suffix}>{title_suffix}")
                 } else {
-                    format!("{replaced_path}{anchor_suffix}")
+                    format!("{replaced_path}{anchor_suffix}{title_suffix}")
                 };
                 next_dest = Some(encoded);
             }
@@ -1275,10 +1524,6 @@ pub fn rewrite_workspace_note_links_in_dir(
     skip_paths: &[String],
     watcher: Option<&crate::watcher::FileWatcherManager>,
 ) -> Result<WorkspaceReplaceResult, String> {
-    let root_norm = root_path
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_lowercase();
     let old_norm = old_path.replace('\\', "/");
     let new_norm = new_path.replace('\\', "/");
     let old_lower = old_norm.to_lowercase();
@@ -1291,16 +1536,12 @@ pub fn rewrite_workspace_note_links_in_dir(
     }
     let old_stem_lower = strip_note_ext(&old_filename_lower).to_string();
     let new_stem = strip_note_ext(&new_filename).to_string();
-    let old_rel_path_lower = old_lower
-        .strip_prefix(&format!("{root_norm}/"))
-        .unwrap_or(&old_filename_lower)
-        .to_string();
+    let old_rel_path_lower = strip_root_prefix_case_insensitive(root_path, old_path)
+        .map(|s| s.to_lowercase())
+        .unwrap_or_else(|| old_filename_lower.clone());
     let old_rel_stem_lower = strip_note_ext(&old_rel_path_lower).to_string();
-    let new_rel_path = if new_lower.starts_with(&format!("{root_norm}/")) {
-        new_norm[root_norm.len() + 1..].to_string()
-    } else {
-        new_filename.clone()
-    };
+    let new_rel_path = strip_root_prefix_case_insensitive(root_path, new_path)
+        .unwrap_or_else(|| new_filename.clone());
     let new_rel_stem = strip_note_ext(&new_rel_path).to_string();
 
     let skip_set: HashSet<String> = skip_paths
@@ -1310,6 +1551,7 @@ pub fn rewrite_workspace_note_links_in_dir(
 
     let files = list_workspace_files_recursive_sync(root_path, Some(2000))?;
     let mut result = WorkspaceReplaceResult::default();
+    let mut errors: Vec<String> = Vec::new();
 
     for file in files {
         let f_lower = file.path.replace('\\', "/").to_lowercase();
@@ -1329,22 +1571,24 @@ pub fn rewrite_workspace_note_links_in_dir(
             continue;
         }
 
-        let mut in_fence = false;
+        let file_dir_lower = f_lower
+            .rfind('/')
+            .map(|i| &f_lower[..i])
+            .unwrap_or("");
+
+        let mut active_fence: Option<(char, usize)> = None;
         let mut file_replacements = 0usize;
         let mut out_lines: Vec<String> = Vec::new();
         for line_str in text.split('\n') {
-            let trimmed = line_str.trim();
-            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                in_fence = !in_fence;
-                out_lines.push(line_str.to_string());
-                continue;
-            }
-            if in_fence {
+            let clean_line = line_str.strip_suffix('\r').unwrap_or(line_str);
+            if update_fence_state(clean_line, &mut active_fence) || active_fence.is_some() {
                 out_lines.push(line_str.to_string());
                 continue;
             }
             let (rewritten, n) = rewrite_note_links_on_line(
                 line_str,
+                file_dir_lower,
+                &old_lower,
                 &old_filename_lower,
                 &old_stem_lower,
                 &old_rel_path_lower,
@@ -1361,20 +1605,33 @@ pub fn rewrite_workspace_note_links_in_dir(
             continue;
         }
         let updated = out_lines.join("\n");
-        let Ok(encoded) = encode_markdown_text_checked(&updated, &encoding, &line_ending) else {
-            continue;
+        let encoded = match encode_markdown_text_checked(&updated, &encoding, &line_ending) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                errors.push(format!("{}: {e}", file.name));
+                continue;
+            }
         };
         let target = PathBuf::from(&file.path);
         if let Some(w) = watcher {
             w.suppress_briefly(&target);
         }
-        if write_atomic(&target, &encoded).is_ok() {
-            result.files_modified += 1;
-            result.replacements += file_replacements;
-            result.modified_paths.push(file.path);
+        match write_atomic(&target, &encoded) {
+            Ok(()) => {
+                result.files_modified += 1;
+                result.replacements += file_replacements;
+                result.modified_paths.push(file.path);
+            }
+            Err(e) => {
+                errors.push(format!("{}: {e}", file.name));
+            }
         }
     }
 
+    if !errors.is_empty() && result.files_modified == 0 {
+        return Err(format!("更新链接失败: {}", errors.join("; ")));
+    }
+    result.failed_files = errors;
     Ok(result)
 }
 
@@ -1685,7 +1942,13 @@ pub fn read_custom_css() -> Result<String, String> {
     if !path.is_file() {
         return Ok(String::new());
     }
-    fs::read_to_string(&path).map_err(|e| format!("读取自定义样式失败: {e}"))
+    let meta = fs::metadata(&path).map_err(|e| format!("读取自定义样式失败: {e}"))?;
+    if meta.len() > MAX_TEMPLATE_BYTES {
+        return Err("custom.css 超过 512 KB 上限".into());
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("读取自定义样式失败: {e}"))?;
+    let (decoded, _, _) = decode_markdown_bytes(&bytes);
+    Ok(decoded)
 }
 
 #[tauri::command]
@@ -1750,7 +2013,7 @@ pub(crate) fn list_templates_in_dir(templates_dir: &Path) -> Result<Vec<Template
         if !is_md {
             continue;
         }
-        if let Ok(meta) = entry.metadata() {
+        if let Ok(meta) = fs::metadata(&path) {
             if meta.len() > MAX_TEMPLATE_BYTES {
                 continue;
             }
@@ -2278,6 +2541,47 @@ mod tests {
         assert!(!next_names.contains(&"周报"));
         assert!(next_names.contains(&"RFC"));
         assert!(!next_names.contains(&"ignored"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rewrites_only_matching_folder_note_links_and_handles_hr_and_double_backticks_in_tags() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("litemark_audit_v150_{unique}"));
+        fs::create_dir_all(dir.join("docs").join("a")).unwrap();
+        fs::create_dir_all(dir.join("docs").join("b")).unwrap();
+
+        let old_a = dir.join("docs").join("a").join("notes.md");
+        let new_a = dir.join("docs").join("a").join("arch.md");
+        let note_b = dir.join("docs").join("b").join("notes.md");
+        fs::write(&new_a, "---\n#todo and ``#not_a_tag``\n").unwrap();
+        fs::write(&note_b, "# B\n").unwrap();
+        let index_md = dir.join("index.md");
+        fs::write(
+            &index_md,
+            "[A](docs/a/notes.md \"Title\")\n[B](docs/b/notes.md)\n",
+        )
+        .unwrap();
+
+        let tags = find_workspace_tags_in_dir(&dir.to_string_lossy()).unwrap();
+        let names: Vec<&str> = tags.iter().map(|g| g.tag.as_str()).collect();
+        assert!(names.contains(&"todo"));
+        assert!(!names.contains(&"not_a_tag"));
+
+        let rw = rewrite_workspace_note_links_in_dir(
+            &dir.to_string_lossy(),
+            &old_a.to_string_lossy(),
+            &new_a.to_string_lossy(),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(rw.files_modified, 1);
+        assert_eq!(rw.replacements, 1);
+        let updated = fs::read_to_string(&index_md).unwrap();
+        assert!(updated.contains("[A](docs/a/arch.md \"Title\")"));
+        assert!(updated.contains("[B](docs/b/notes.md)"));
 
         let _ = fs::remove_dir_all(&dir);
     }

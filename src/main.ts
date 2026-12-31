@@ -7,12 +7,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm, message, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { EditorAppearance, EditorManager, FloatingSelectionInfo } from "./editor/editorManager";
-import { rewriteImageWidthInDoc } from "./editor/imageResize";
 import { formatMarkdownDocument } from "./editor/markdownFormat";
-import { computeMoveSectionChange } from "./editor/sectionMove";
+import { computeDragSectionChange, computeMoveSectionChange } from "./editor/sectionMove";
 import { openSublimeSearch } from "./editor/searchPanel";
 import {
   flushActiveTableCell,
@@ -44,7 +42,7 @@ import {
   PreviewRenderer,
   formatMarkdownImageSnippet,
   getThemeStylesCss,
-  resolveLocalImageFsPath,
+  openExternalUrlSafely,
 } from "./preview/previewRenderer";
 import { ScrollSynchronizer } from "./preview/scrollSync";
 import {
@@ -71,7 +69,12 @@ import {
 } from "./state/tabStore";
 import { CommandPaletteController, QuickOpenEntry } from "./ui/commandPalette";
 import { showSaveConfirmModal } from "./ui/confirmModal";
-import { ContextMenuController, ContextMenuEntry } from "./ui/contextMenu";
+import { ContextMenuController } from "./ui/contextMenu";
+import {
+  ContextMenuBuilderDeps,
+  buildEditorContextMenuEntries,
+  buildPreviewContextMenuEntries,
+} from "./ui/contextMenuBuilder";
 import { CompareController } from "./ui/compareManager";
 import { ExportModalsController } from "./ui/exportModals";
 import { NoteNavigationController } from "./ui/noteNavigation";
@@ -240,6 +243,7 @@ class LiteMarkApp {
       livePreview: isWysiwyg,
       docPath: override && "docPath" in override ? override.docPath ?? null : active?.filePath ?? null,
       readOnly: override && "readOnly" in override ? Boolean(override.readOnly) : Boolean(active?.readOnly),
+      typewriterMode: Boolean(this.settings.typewriterMode),
     };
   }
 
@@ -248,11 +252,33 @@ class LiteMarkApp {
 
     this.tocOutline = new TocOutlineController({
       contextMenu: this.contextMenu,
-      isWysiwygActive: () => !this.compare?.active && this.store.getActiveTab()?.viewMode === "wysiwyg",
+      isWysiwygActive: () => {
+        if (this.compare?.active) return false;
+        const mode = this.store.getActiveTab()?.viewMode;
+        return mode === "wysiwyg" || mode === "editor";
+      },
       getCursorLine: () => this.cursorPos.line,
       jumpToEditorLine: (line) => this.editor.jumpToLine(line),
       scrollToPreviewAnchor: (id) => this.preview.scrollToAnchor(id),
       recordNavPosition: () => this.nav?.recordCurrentPosition(),
+      canReorderSections: () => {
+        const active = this.store.getActiveTab();
+        return Boolean(active && !active.readOnly && !this.compare?.active);
+      },
+      onReorderSection: (sourceLine, targetLine, position) => {
+        const active = this.store.getActiveTab();
+        if (!active || active.readOnly || this.compare?.active) return;
+        flushActiveTableCell(this.editor.view);
+        const docText = this.editor.view.state.doc.toString();
+        const change = computeDragSectionChange(docText, sourceLine, targetLine, position);
+        if (!change) return;
+        this.editor.view.dispatch({
+          changes: { from: change.from, to: change.to, insert: change.insert },
+          selection: { anchor: change.nextCursor },
+          scrollIntoView: true,
+          userEvent: "move",
+        });
+      },
     });
 
     this.editor = new EditorManager(this.elEditorPane, "", this.getEditorAppearance(), {
@@ -291,8 +317,11 @@ class LiteMarkApp {
           this.selectionStats = { chars: selChars, lines: selLines };
           this.scheduleStatsUpdate(true);
         }
-        if (!this.compare.active && this.store.getActiveTab()?.viewMode === "wysiwyg") {
-          this.tocOutline.updateActiveItem();
+        if (!this.compare.active) {
+          const mode = this.store.getActiveTab()?.viewMode;
+          if (mode === "wysiwyg" || mode === "editor") {
+            this.tocOutline.updateActiveItem(line);
+          }
         }
       },
       onPasteImage: (fileName, dataUrl) => {
@@ -699,15 +728,19 @@ class LiteMarkApp {
         { title: t("update.availableTitle", { ver: res.latestVersion }), kind: "info" }
       );
       if (openRelease && res.releaseUrl) {
-        void openUrl(res.releaseUrl);
+        void openExternalUrlSafely(res.releaseUrl);
       }
       return;
     }
+    const settingsOpen = !document
+      .getElementById("settings-overlay")
+      ?.classList.contains("hidden");
     if (res.status === "up-to-date") {
       if (hintEl && !quiet) {
         hintEl.textContent = t("update.upToDate", { ver: res.currentVersion });
         hintEl.classList.remove("hidden");
-      } else if (!quiet) {
+      }
+      if (!quiet && !settingsOpen) {
         await message(t("update.upToDate", { ver: res.currentVersion }), { title: "LiteMark" });
       }
       return;
@@ -717,7 +750,8 @@ class LiteMarkApp {
       if (hintEl) {
         hintEl.textContent = errMsg;
         hintEl.classList.remove("hidden");
-      } else {
+      }
+      if (!settingsOpen) {
         await message(errMsg, { title: "LiteMark", kind: "error" });
       }
     }
@@ -783,6 +817,7 @@ class LiteMarkApp {
     this.themeHljsStyleEl.textContent = hljsCss;
 
     this.elPreviewContent.style.fontSize = `${this.settings.previewFontSize}px`;
+    this.elEditorPane.classList.toggle("typewriter-mode", Boolean(this.settings.typewriterMode));
     this.elComparePreviewContent.style.fontSize = `${this.settings.previewFontSize}px`;
     this.elBtnTheme.innerHTML = this.activeTheme === "dark" ? MOON_ICON_SVG : SUN_ICON_SVG;
     this.elBtnTheme.removeAttribute("title");
@@ -849,6 +884,7 @@ class LiteMarkApp {
       (!active || active.viewMode !== "editor");
     this.elTocSidebar.classList.toggle("hidden", !canShow);
     this.elBtnTocToggle.classList.toggle("active", this.settings.showTocOutline);
+    this.tocOutline.setBreadcrumbVisible(!this.compare?.active);
     if (canShow) {
       this.nav?.scheduleBacklinksRefresh(false);
       this.nav?.scheduleTagsRefresh(false);
@@ -894,7 +930,7 @@ class LiteMarkApp {
     }
     this.editor.applyAppearance(this.getEditorAppearance());
     window.requestAnimationFrame(() => this.editor.view.requestMeasure());
-    if (mode === "wysiwyg" && !this.compare?.active) {
+    if ((mode === "wysiwyg" || mode === "editor") && !this.compare?.active) {
       this.tocOutline.setHeadings(extractTocHeadings(this.editor.view.state.doc.toString()), true);
     } else if (mode === "split" || mode === "preview") {
       this.schedulePreviewRender();
@@ -1162,7 +1198,8 @@ class LiteMarkApp {
     if (!targetPath || saveAs) {
       const picked = await saveDialog({
         title: t("dialog.saveTitle"),
-        defaultPath: targetPath ?? `${tab.title}.md`,
+        defaultPath:
+          targetPath ?? (/\.(md|markdown|mdown)$/i.test(tab.title) ? tab.title : `${tab.title}.md`),
         filters: [
           { name: t("dialog.openFilterMd"), extensions: ["md", "markdown", "mdown"] },
           { name: t("dialog.openFilterAll"), extensions: ["*"] },
@@ -1235,7 +1272,7 @@ class LiteMarkApp {
       if (this.compare.active) this.compare.populateSelects();
       this.ws.refreshForPath(targetPath);
       this.nav?.scheduleBacklinksRefresh(false);
-      this.nav?.scheduleTagsRefresh(false);
+      this.nav?.scheduleTagsRefresh(false, true);
       this.persistSession();
       if (
         (this.customCssPath && normalizePathKey(this.customCssPath) === targetNorm) ||
@@ -1323,6 +1360,7 @@ class LiteMarkApp {
         const fresh = this.createTab({});
         this.activateTab(fresh.id);
       }
+      this.nav?.scheduleTagsRefresh(false);
     } finally {
       this.closingTabIds.delete(tabId);
     }
@@ -1433,6 +1471,8 @@ class LiteMarkApp {
       this.ws.refreshForPath(oldPath);
       this.ws.refreshForPath(actualPath);
       void this.nav.refreshWorkspaceFileIndex(true);
+      this.nav.scheduleBacklinksRefresh(false);
+      this.nav.scheduleTagsRefresh(false, true);
       this.persistSession();
       void this.nav.promptAndRewriteRenamedNoteLinks(oldPath, actualPath);
       return actualPath;
@@ -1495,6 +1535,7 @@ class LiteMarkApp {
     ) {
       // Fast font-size-only runtime update keeps Ctrl+Wheel butter-smooth at 60fps
       this.elPreviewContent.style.fontSize = `${this.settings.previewFontSize}px`;
+    this.elEditorPane.classList.toggle("typewriter-mode", Boolean(this.settings.typewriterMode));
       this.elComparePreviewContent.style.fontSize = `${this.settings.previewFontSize}px`;
       this.editor.applyAppearance(this.getEditorAppearance());
       const rightId = this.compare?.mountedTabId ?? this.compare?.rightTabId;
@@ -1636,277 +1677,32 @@ class LiteMarkApp {
     }
   }
 
-  private isLocalImageSafeToTrash(imgPath: string, docPath: string | null): boolean {
-    const normImg = normalizePathKey(imgPath);
-    const allowedRoots: string[] = [];
-    if (this.ws.dir) {
-      allowedRoots.push(normalizePathKey(this.ws.dir).replace(/\/+$/, ""));
-    }
-    if (docPath) {
-      const normDoc = normalizePathKey(docPath);
-      const slash = normDoc.lastIndexOf("/");
-      if (slash > 0) allowedRoots.push(normDoc.slice(0, slash));
-    }
-    for (const root of allowedRoots) {
-      if (normImg === root || normImg.startsWith(`${root}/`)) {
-        return true;
-      }
-    }
-    return normImg.includes("/litemark/temp_assets/");
-  }
-
-  private resizeImageInActiveDoc(
-    rawSrc: string,
-    widthPercent: number | null,
-    hintOffset?: number
-  ): void {
-    const active = this.store.getActiveTab();
-    if (!active || active.readOnly) return;
-    const docText = this.editor.view.state.doc.toString();
-    const edit = rewriteImageWidthInDoc(docText, rawSrc, widthPercent, hintOffset);
-    if (!edit) return;
-    this.editor.view.dispatch({
-      changes: { from: edit.from, to: edit.to, insert: edit.insert },
-      userEvent: "input",
-    });
-  }
-
-  private buildImageContextEntries(e: MouseEvent): ContextMenuEntry[] {
-    const rawTarget = e.target as HTMLElement | null;
-    const imgEl = rawTarget?.closest("img") as HTMLImageElement | null;
-    if (!imgEl) return [];
-    const active = this.store.getActiveTab();
-    const rawSrc = imgEl.dataset.rawSrc || imgEl.getAttribute("src") || "";
-    const parsedFrom = imgEl.dataset.imgFrom !== undefined ? Number(imgEl.dataset.imgFrom) : NaN;
-    const hintOffset = Number.isFinite(parsedFrom) ? parsedFrom : undefined;
-
-    const entries: ContextMenuEntry[] = [];
-
-    if (active && !active.readOnly && rawSrc) {
-      entries.push(
-        {
-          label: t("ctx.imgResize25"),
-          onSelect: () => this.resizeImageInActiveDoc(rawSrc, 25, hintOffset),
-        },
-        {
-          label: t("ctx.imgResize50"),
-          onSelect: () => this.resizeImageInActiveDoc(rawSrc, 50, hintOffset),
-        },
-        {
-          label: t("ctx.imgResize75"),
-          onSelect: () => this.resizeImageInActiveDoc(rawSrc, 75, hintOffset),
-        },
-        {
-          label: t("ctx.imgResize100"),
-          onSelect: () => this.resizeImageInActiveDoc(rawSrc, 100, hintOffset),
-        }
-      );
-    }
-
-    const fsPath = resolveLocalImageFsPath(rawSrc, active?.filePath ?? null);
-    if (fsPath) {
-      if (entries.length > 0) entries.push({ separator: true });
-      entries.push(
-        {
-          label: t("ctx.revealImage"),
-          onSelect: () => this.revealInExplorer(fsPath),
-        },
-        {
-          label: t("ctx.copyImagePath"),
-          onSelect: () => navigator.clipboard?.writeText(fsPath),
-        },
-        {
-          label: t("ctx.trashImage"),
-          danger: true,
-          onSelect: async () => {
-            if (!this.isLocalImageSafeToTrash(fsPath, active?.filePath ?? null)) {
-              await message(t("img.trashOutOfScope"), { title: "LiteMark", kind: "warning" });
-              return;
-            }
-            const ok = await confirm(
-              t("img.trashConfirm", { name: extractFileName(fsPath) }),
-              { title: "LiteMark", kind: "warning" }
-            );
-            if (!ok) return;
-            try {
-              await invoke("move_to_trash", { path: fsPath });
-              this.ws.refreshForPath(fsPath);
-            } catch (err) {
-              await message(String(err), { title: "LiteMark", kind: "error" });
-            }
-          },
-        }
-      );
-    }
-
-    if (entries.length > 0) {
-      entries.push({ separator: true });
-    }
-    return entries;
+  private getContextMenuBuilderDeps(): ContextMenuBuilderDeps {
+    return {
+      getActiveTab: () => this.store.getActiveTab(),
+      getWorkspaceDir: () => this.ws.dir,
+      getEditor: () => this.editor,
+      getPreviewContentEl: () => this.elPreviewContent,
+      revealInExplorer: (path) => this.revealInExplorer(path),
+      refreshWorkspaceForPath: (path) => this.ws.refreshForPath(path),
+      executeCommand: (cmd) => this.executeCommand(cmd),
+    };
   }
 
   private openEditorContextMenu(e: MouseEvent): void {
-    const active = this.store.getActiveTab();
-    const isReadOnly = Boolean(active?.readOnly);
-    const activeCell = getActiveTableCellInput(this.editor.view);
-    const sel = this.editor.view.state.selection.main;
-    const selectedText = activeCell
-      ? activeCell.value.slice(activeCell.selectionStart ?? 0, activeCell.selectionEnd ?? 0)
-      : this.editor.view.state.sliceDoc(sel.from, sel.to);
-    const hasSelection = selectedText.length > 0;
-
-    const entries: ContextMenuEntry[] = [
-      ...this.buildImageContextEntries(e),
-      {
-        label: t("ctx.cut"),
-        disabled: isReadOnly || !hasSelection,
-        onSelect: () => {
-          void navigator.clipboard?.writeText(selectedText);
-          if (activeCell) {
-            const start = activeCell.selectionStart ?? 0;
-            const end = activeCell.selectionEnd ?? start;
-            activeCell.setRangeText("", start, end, "end");
-            activeCell.dispatchEvent(new Event("input", { bubbles: true }));
-          } else {
-            this.editor.view.dispatch({
-              changes: { from: sel.from, to: sel.to, insert: "" },
-              userEvent: "delete.cut",
-            });
-          }
-        },
-      },
-      {
-        label: t("ctx.copy"),
-        disabled: !hasSelection,
-        onSelect: () => navigator.clipboard?.writeText(selectedText),
-      },
-      {
-        label: t("ctx.paste"),
-        disabled: isReadOnly,
-        onSelect: async () => {
-          try {
-            const text = await navigator.clipboard.readText();
-            if (!text) return;
-            if (activeCell) {
-              const start = activeCell.selectionStart ?? activeCell.value.length;
-              const end = activeCell.selectionEnd ?? activeCell.value.length;
-              activeCell.setRangeText(text, start, end, "end");
-              activeCell.dispatchEvent(new Event("input", { bubbles: true }));
-            } else {
-              this.editor.insertPlainText(text);
-            }
-          } catch {
-            // Clipboard permission denied
-          }
-        },
-      },
-      {
-        label: t("ctx.pastePlain"),
-        disabled: isReadOnly,
-        onSelect: () => this.executeCommand("edit:paste-plain"),
-      },
-      {
-        label: t("toolbar.copyRichText"),
-        onSelect: () => this.executeCommand("edit:copy-rich-text"),
-      },
-      {
-        label: t("ctx.selectAll"),
-        onSelect: () => {
-          if (activeCell) {
-            activeCell.select();
-          } else {
-            this.editor.view.dispatch({
-              selection: { anchor: 0, head: this.editor.view.state.doc.length },
-            });
-            this.editor.view.focus();
-          }
-        },
-      },
-      { separator: true },
-      {
-        label: t("ctx.formatBold"),
-        disabled: isReadOnly,
-        onSelect: () => this.executeCommand("fmt:bold"),
-      },
-      {
-        label: t("ctx.formatItalic"),
-        disabled: isReadOnly,
-        onSelect: () => this.executeCommand("fmt:italic"),
-      },
-      {
-        label: t("ctx.formatHighlight"),
-        disabled: isReadOnly,
-        onSelect: () => this.executeCommand("fmt:highlight"),
-      },
-      {
-        label: t("ctx.formatCode"),
-        disabled: isReadOnly,
-        onSelect: () => this.executeCommand("fmt:code"),
-      },
-      {
-        label: t("ctx.formatLink"),
-        disabled: isReadOnly,
-        onSelect: () => this.executeCommand("fmt:link"),
-      },
-      { separator: true },
-      {
-        label: t("ctx.findReplace"),
-        onSelect: () => this.executeCommand("edit:find"),
-      },
-      {
-        label: t("ctx.insertTable"),
-        disabled: isReadOnly,
-        onSelect: () => this.executeCommand("table:insert"),
-      },
-      {
-        label: t("ctx.insertCodeBlock"),
-        disabled: isReadOnly,
-        onSelect: () => this.executeCommand("fmt:codeblock"),
-      },
-    ];
-
-    this.contextMenu.show(e.clientX, e.clientY, entries);
+    this.contextMenu.show(
+      e.clientX,
+      e.clientY,
+      buildEditorContextMenuEntries(e, this.getContextMenuBuilderDeps())
+    );
   }
 
   private openPreviewContextMenu(e: MouseEvent): void {
-    const active = this.store.getActiveTab();
-    const selectedText = window.getSelection()?.toString() ?? "";
-    const entries: ContextMenuEntry[] = [
-      ...this.buildImageContextEntries(e),
-      {
-        label: t("ctx.copy"),
-        disabled: selectedText.length === 0,
-        onSelect: () => navigator.clipboard?.writeText(selectedText),
-      },
-      {
-        label: t("toolbar.copyRichText"),
-        onSelect: () => this.executeCommand("edit:copy-rich-text"),
-      },
-      {
-        label: t("ctx.selectAll"),
-        onSelect: () => {
-          const range = document.createRange();
-          range.selectNodeContents(this.elPreviewContent);
-          const sel = window.getSelection();
-          sel?.removeAllRanges();
-          sel?.addRange(range);
-        },
-      },
-      { separator: true },
-    ];
-
-    if (active?.viewMode === "preview") {
-      entries.push({
-        label: t("ctx.switchToEdit"),
-        onSelect: () => this.executeCommand("view:wysiwyg"),
-      });
-    }
-    entries.push({
-      label: t("toolbar.exportPdf"),
-      onSelect: () => this.executeCommand("export:pdf"),
-    });
-
-    this.contextMenu.show(e.clientX, e.clientY, entries);
+    this.contextMenu.show(
+      e.clientX,
+      e.clientY,
+      buildPreviewContextMenuEntries(e, this.getContextMenuBuilderDeps())
+    );
   }
 
   private async handlePastedImage(fileName: string, dataUrl: string): Promise<void> {
@@ -1961,7 +1757,7 @@ class LiteMarkApp {
       const cur = this.store.getActiveTab();
       if (!cur || cur.id !== this.mountedTabId) return;
       const text = this.editor.view.state.doc.toString();
-      if (!this.compare.active && cur.viewMode === "wysiwyg") {
+      if (!this.compare.active && (cur.viewMode === "wysiwyg" || cur.viewMode === "editor")) {
         this.tocOutline.setHeadings(extractTocHeadings(text), false);
         return;
       }
@@ -2146,42 +1942,21 @@ class LiteMarkApp {
   }
 
   private updateStats(text: string): void {
-    const chars = text.length;
-    let lines = 1;
-    let words = 0;
-    let cjkChars = 0;
-    let inWord = false;
-
+    const stats = computeDocStats(text);
     if (this.selectionStats.chars > 0) {
-      for (let i = 0; i < chars; i++) {
-        if (text.charCodeAt(i) === 10) lines++;
-      }
       this.elStatusStats.textContent = t("status.statsSelected", {
         selChars: this.selectionStats.chars,
         selLines: this.selectionStats.lines,
-        chars,
-        lines,
+        chars: stats.chars,
+        lines: stats.lines,
       });
       return;
     }
-
-    for (let i = 0; i < chars; i++) {
-      const code = text.charCodeAt(i);
-      if (code === 10) {
-        lines++;
-        inWord = false;
-      } else if (code === 32 || code === 9 || code === 13) {
-        inWord = false;
-      } else {
-        if (code >= 0x4e00 && code <= 0x9fff) cjkChars++;
-        if (!inWord) {
-          words++;
-          inWord = true;
-        }
-      }
-    }
-    const readingMins = Math.max(1, Math.ceil((words + cjkChars) / 300));
-    this.elStatusStats.textContent = t("status.stats", { chars, lines, mins: readingMins });
+    this.elStatusStats.textContent = t("status.stats", {
+      chars: stats.chars,
+      lines: stats.lines,
+      mins: stats.readMinutes,
+    });
   }
 
   private updateWindowTitle(): void {
@@ -2775,6 +2550,7 @@ class LiteMarkApp {
         break;
       case "view:compare":
         this.compare.toggle();
+        this.tocOutline.setBreadcrumbVisible(!this.compare.active);
         break;
       case "view:sidebar":
         this.ws.toggle();
@@ -2786,6 +2562,11 @@ class LiteMarkApp {
         break;
       case "view:focus":
         this.toggleFocusMode();
+        break;
+      case "view:typewriter":
+        this.settings.typewriterMode = !this.settings.typewriterMode;
+        saveUserSettings(this.settings);
+        this.applySettingsToRuntime();
         break;
       case "view:fold-toggle":
         this.editor.toggleFoldAtCursor();
@@ -2974,8 +2755,8 @@ class LiteMarkApp {
         const active = this.store.getActiveTab();
         if (
           !this.compare.active &&
-          active?.viewMode === "wysiwyg" &&
-          !this.elTocSidebar.classList.contains("hidden") &&
+          (active?.viewMode === "wysiwyg" || active?.viewMode === "editor") &&
+          this.tocOutline.headings.length > 0 &&
           this.wysiwygTocRaf === null
         ) {
           this.wysiwygTocRaf = window.requestAnimationFrame(() => {
@@ -2983,8 +2764,7 @@ class LiteMarkApp {
             const current = this.store.getActiveTab();
             if (
               !this.compare.active &&
-              current?.viewMode === "wysiwyg" &&
-              !this.elTocSidebar.classList.contains("hidden") &&
+              (current?.viewMode === "wysiwyg" || current?.viewMode === "editor") &&
               this.tocOutline.headings.length > 0
             ) {
               const scroller = this.editor.view.scrollDOM;
@@ -3591,7 +3371,7 @@ class LiteMarkApp {
       if (this.ws.dir) {
         void this.nav.refreshWorkspaceFileIndex(true);
         this.nav.scheduleBacklinksRefresh(false);
-        this.nav.scheduleTagsRefresh(false);
+        this.nav.scheduleTagsRefresh(false, true);
       }
     });
 

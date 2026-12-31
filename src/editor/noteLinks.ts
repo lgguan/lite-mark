@@ -1,3 +1,13 @@
+import {
+  FenceState,
+  INLINE_TAG_REGEX,
+  findFrontmatterEndIndex,
+  isFenceClose,
+  isValidInlineTagName,
+  maskInlineCodeSpans,
+  matchFenceOpen,
+} from "./fenceUtils";
+
 export interface ParsedWikiLink {
   target: string;
   alias: string;
@@ -254,11 +264,41 @@ export function formatWikiCompletion(
  * Rewrite `[[Wiki]]` and Markdown `[text](dest)` links pointing to `oldPath` so they point to `newPath`.
  * Skips fenced code blocks so code examples remain untouched.
  */
+function resolveLexicalPathLower(baseDirLower: string, relLower: string): string {
+  const parts =
+    /^[a-z]:\//i.test(relLower) || relLower.startsWith("//")
+      ? []
+      : baseDirLower.split("/").filter(Boolean);
+  for (const seg of relLower.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length > 1) parts.pop();
+    } else {
+      parts.push(seg);
+    }
+  }
+  return parts.join("/");
+}
+
+function splitDestAndTitle(rawDest: string): { dest: string; titleSuffix: string } {
+  const trimmed = rawDest.trim();
+  if (trimmed.startsWith("<")) {
+    const gt = trimmed.indexOf(">");
+    if (gt > 0) {
+      return { dest: trimmed.slice(0, gt + 1), titleSuffix: trimmed.slice(gt + 1) };
+    }
+  }
+  const m = trimmed.match(/^(\S+)(\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))$/);
+  if (m) return { dest: m[1], titleSuffix: m[2] };
+  return { dest: trimmed, titleSuffix: "" };
+}
+
 export function rewriteNoteLinksInText(
   content: string,
   oldPath: string,
   newPath: string,
-  workspaceRoot: string | null
+  workspaceRoot: string | null,
+  docPath?: string | null
 ): { nextText: string; count: number } {
   const normRoot = workspaceRoot ? normalizePath(workspaceRoot).replace(/\/+$/, "").toLowerCase() : "";
   const oldNorm = normalizePath(oldPath);
@@ -282,19 +322,29 @@ export function rewriteNoteLinksInText(
       ? newNorm.slice(normRoot.length + 1)
       : newFilename;
   const newRelStem = stripNoteExtension(newRelPath);
+  const docDirLower = docPath
+    ? normalizePath(docPath).toLowerCase().replace(/\/[^/]*$/, "")
+    : "";
 
   let count = 0;
-  let inFence = false;
+  let activeFence: FenceState | null = null;
   const outLines = content.split("\n").map((line) => {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-      inFence = !inFence;
+    const cleanLine = line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (activeFence) {
+      if (isFenceClose(cleanLine, activeFence)) activeFence = null;
       return line;
     }
-    if (inFence) return line;
+    const opened = matchFenceOpen(cleanLine);
+    if (opened) {
+      activeFence = opened;
+      return line;
+    }
 
-    // 1. [[Wiki]] links
-    let updated = line.replace(/\[\[([^\]]+)\]\]/g, (full, inner: string) => {
+    const masked = maskInlineCodeSpans(line);
+
+    // 1. [[Wiki]] links (outside inline code)
+    let updated = line.replace(/\[\[([^\]]+)\]\]/g, (full, inner: string, offset: number) => {
+      if (masked.slice(offset, offset + 2) !== "[[") return full;
       const pipeIdx = inner.indexOf("|");
       const targetAndAnchor = pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner;
       const aliasSuffix = pipeIdx >= 0 ? inner.slice(pipeIdx) : "";
@@ -320,43 +370,59 @@ export function rewriteNoteLinksInText(
       return `[[${nextTarget}${anchorSuffix}${aliasSuffix}]]`;
     });
 
-    // 2. Markdown [text](dest) links
-    updated = updated.replace(/\]\(([^)]+)\)/g, (full, rawDest: string) => {
-      const trimmedDest = rawDest.trim();
-      const wrappedAngle = trimmedDest.startsWith("<") && trimmedDest.endsWith(">");
-      const innerDest = wrappedAngle ? trimmedDest.slice(1, -1) : trimmedDest;
-      const hashIdx = innerDest.indexOf("#");
-      const pathPart = hashIdx >= 0 ? innerDest.slice(0, hashIdx) : innerDest;
-      const anchorSuffix = hashIdx >= 0 ? innerDest.slice(hashIdx) : "";
+    // 2. Markdown [text](dest) links (outside inline code, supports balanced parens & titles, directory-aware)
+    const maskedAfterWiki = maskInlineCodeSpans(updated);
+    updated = updated.replace(
+      /\]\(((?:<[^>\n]+>|(?:[^\s()]+|\([^\s()]*\))+)(?:\s+(?:"[^"]*"|'[^']*'))?)\)/g,
+      (full, rawDest: string, offset: number) => {
+        if (maskedAfterWiki.slice(offset, offset + 2) !== "](") return full;
+        const { dest, titleSuffix } = splitDestAndTitle(rawDest);
+        const wrappedAngle = dest.startsWith("<") && dest.endsWith(">");
+        const innerDest = wrappedAngle ? dest.slice(1, -1) : dest;
+        const hashIdx = innerDest.indexOf("#");
+        const pathPart = hashIdx >= 0 ? innerDest.slice(0, hashIdx) : innerDest;
+        const anchorSuffix = hashIdx >= 0 ? innerDest.slice(hashIdx) : "";
 
-      const lowerPath = pathPart.replace(/\\/g, "/").replace(/%20/g, " ").toLowerCase();
-      if (
-        !lowerPath ||
-        lowerPath.startsWith("http://") ||
-        lowerPath.startsWith("https://") ||
-        lowerPath.startsWith("mailto:")
-      ) {
-        return full;
+        let decodedPath = pathPart;
+        try {
+          decodedPath = decodeURIComponent(pathPart);
+        } catch {
+          decodedPath = pathPart;
+        }
+        const lowerPath = decodedPath.replace(/\\/g, "/").toLowerCase();
+        if (
+          !lowerPath ||
+          lowerPath.startsWith("http://") ||
+          lowerPath.startsWith("https://") ||
+          lowerPath.startsWith("mailto:")
+        ) {
+          return full;
+        }
+        const trimmedRel = lowerPath.replace(/^\.\//, "");
+        const resolvedLower = docDirLower ? resolveLexicalPathLower(docDirLower, lowerPath) : "";
+        const matchesTarget = docDirLower
+          ? resolvedLower === oldLower
+          : trimmedRel === oldRelPathLower || trimmedRel === oldFilenameLower;
+        if (!matchesTarget) {
+          return full;
+        }
+        const normOrig = pathPart.replace(/\\/g, "/");
+        const slashIdx = normOrig.lastIndexOf("/");
+        const safeNewFilename = newFilename.replace(/%/g, "%25").replace(/#/g, "%23");
+        const replacedPath =
+          slashIdx >= 0 ? `${normOrig.slice(0, slashIdx + 1)}${safeNewFilename}` : safeNewFilename;
+        const needsAngle =
+          wrappedAngle ||
+          replacedPath.includes(" ") ||
+          replacedPath.includes("(") ||
+          replacedPath.includes(")");
+        const encoded = needsAngle
+          ? `<${replacedPath}${anchorSuffix}>${titleSuffix}`
+          : `${replacedPath}${anchorSuffix}${titleSuffix}`;
+        count++;
+        return `](${encoded})`;
       }
-      const trimmedRel = lowerPath.replace(/^\.\//, "");
-      if (
-        trimmedRel !== oldFilenameLower &&
-        trimmedRel !== oldRelPathLower &&
-        !trimmedRel.endsWith(`/${oldFilenameLower}`) &&
-        !trimmedRel.endsWith(`/${oldRelPathLower}`)
-      ) {
-        return full;
-      }
-      const normOrig = pathPart.replace(/\\/g, "/");
-      const slashIdx = normOrig.lastIndexOf("/");
-      const replacedPath = slashIdx >= 0 ? `${normOrig.slice(0, slashIdx + 1)}${newFilename}` : newFilename;
-      const encoded =
-        wrappedAngle || replacedPath.includes(" ")
-          ? `<${replacedPath}${anchorSuffix}>`
-          : `${replacedPath}${anchorSuffix}`;
-      count++;
-      return `](${encoded})`;
-    });
+    );
 
     return updated;
   });
@@ -378,35 +444,30 @@ export function extractTagsFromMarkdown(content: string): ExtractedTagHit[] {
   const hits: ExtractedTagHit[] = [];
   const seen = new Set<string>();
   const lines = content.split(/\r?\n/);
-  let inFrontmatter = false;
-  let inFence = false;
+  const startIdx = findFrontmatterEndIndex(lines);
+  let activeFence: FenceState | null = null;
 
-  for (let idx = 0; idx < lines.length; idx++) {
+  for (let idx = startIdx; idx < lines.length; idx++) {
     const line = lines[idx];
     const trimmed = line.trim();
-    if (idx === 0 && trimmed === "---") {
-      inFrontmatter = true;
+    if (activeFence) {
+      if (isFenceClose(line, activeFence)) activeFence = null;
       continue;
     }
-    if (inFrontmatter) {
-      if (trimmed === "---") inFrontmatter = false;
+    const opened = matchFenceOpen(line);
+    if (opened) {
+      activeFence = opened;
       continue;
     }
-    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
 
-    // Strip inline code spans before scanning for #tags
-    const noCode = line.replace(/`[^`]*`/g, " ");
-    const tagRe = /(^|[\s([（【,，、;；])#([^\s#`()[\]{}<>,，。、;；:：!?！？"'\\]+)/g;
+    const noCode = maskInlineCodeSpans(line);
+    const tagRe = new RegExp(INLINE_TAG_REGEX.source, INLINE_TAG_REGEX.flags);
     let m: RegExpExecArray | null;
     while ((m = tagRe.exec(noCode)) !== null) {
-      const raw = m[2].replace(/[/-]+$/, "");
+      // Reject Markdown same-file anchor links like `[Installation](#installation)`
+      if (m[1] === "(" && m.index > 0 && noCode[m.index - 1] === "]") continue;
+      const raw = isValidInlineTagName(m[2]);
       if (!raw) continue;
-      if (!/[\p{L}]/u.test(raw)) continue;
-      if (/^[0-9a-f]{3}$|^[0-9a-f]{4}$|^[0-9a-f]{6}$|^[0-9a-f]{8}$/i.test(raw)) continue;
       const key = raw.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);

@@ -1,4 +1,6 @@
-export const APP_VERSION = "1.2.0";
+import pkg from "../../package.json";
+
+export const APP_VERSION: string = pkg.version;
 export const GITHUB_RELEASES_API =
   "https://api.github.com/repos/lgguan/lite-mark/releases/latest";
 export const GITHUB_RELEASES_PAGE = "https://github.com/lgguan/lite-mark/releases";

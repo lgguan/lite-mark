@@ -195,6 +195,7 @@ export interface UserSettings {
   syncScroll: boolean;
   hotExit: boolean;
   autoSave: boolean;
+  typewriterMode: boolean;
   checkUpdatesOnStartup: boolean;
   restoreLastSession: boolean;
   showFloatingToolbar: boolean;
@@ -236,6 +237,7 @@ export const SHORTCUT_ACTIONS: ShortcutActionMeta[] = [
   { id: "view:sidebar", labelKey: "cmd.view:sidebar", scope: "global", defaultKey: "Ctrl+Shift+B" },
   { id: "view:toc", labelKey: "cmd.view:toc", scope: "global", defaultKey: "Ctrl+Shift+O" },
   { id: "view:focus", labelKey: "cmd.view:focus", scope: "global", defaultKey: "F11" },
+  { id: "view:typewriter", labelKey: "cmd.view:typewriter", scope: "global", defaultKey: "Ctrl+Alt+T" },
   { id: "view:toggle-readonly", labelKey: "cmd.view:toggle-readonly", scope: "global", defaultKey: "Ctrl+Alt+R" },
   { id: "view:zoom-in", labelKey: "cmd.view:zoom-in", scope: "global", defaultKey: "Ctrl+=" },
   { id: "view:zoom-out", labelKey: "cmd.view:zoom-out", scope: "global", defaultKey: "Ctrl+-" },
@@ -329,6 +331,7 @@ export function defaultSettings(): UserSettings {
     syncScroll: true,
     hotExit: true,
     autoSave: false,
+    typewriterMode: false,
     checkUpdatesOnStartup: false,
     restoreLastSession: true,
     showFloatingToolbar: true,

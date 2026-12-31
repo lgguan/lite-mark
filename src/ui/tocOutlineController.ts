@@ -15,6 +15,21 @@ export function sanitizeMermaidSvg(svgMarkup: string): string {
   });
 }
 
+export function computeHeadingBreadcrumbTrail(
+  headings: TocHeadingItem[],
+  currentLine: number
+): TocHeadingItem[] {
+  const trail: TocHeadingItem[] = [];
+  for (const h of headings) {
+    if (h.line !== undefined && h.line > currentLine) break;
+    while (trail.length > 0 && trail[trail.length - 1].level >= h.level) {
+      trail.pop();
+    }
+    trail.push(h);
+  }
+  return trail;
+}
+
 export interface TocOutlineDeps {
   contextMenu: ContextMenuController;
   isWysiwygActive: () => boolean;
@@ -22,6 +37,8 @@ export interface TocOutlineDeps {
   jumpToEditorLine: (line: number) => void;
   scrollToPreviewAnchor: (id: string) => void;
   recordNavPosition: () => void;
+  canReorderSections?: () => boolean;
+  onReorderSection?: (sourceLine: number, targetLine: number, position: "before" | "after") => void;
 }
 
 /**
@@ -39,7 +56,11 @@ export class TocOutlineController {
 
   private elTocSidebar = document.getElementById("toc-sidebar")!;
   private elTocList = document.getElementById("toc-list")!;
+  private elBreadcrumb = document.getElementById("heading-breadcrumb");
   private elPreviewPane = document.getElementById("preview-pane")!;
+  private suppressNextTocClick = false;
+  private breadcrumbVisible = true;
+  private lastBreadcrumbSig = "";
   private elPreviewContent = document.getElementById("preview-content")!;
   public readonly elLightbox = document.getElementById("lightbox")!;
   private elLightboxImg = document.getElementById("lightbox-img") as HTMLImageElement;
@@ -75,6 +96,7 @@ export class TocOutlineController {
     this.elTocList.innerHTML = "";
     if (this.headings.length === 0) {
       this.elTocList.innerHTML = `<div class="toc-empty">${t("toc.empty")}</div>`;
+      this.updateBreadcrumb();
       return;
     }
 
@@ -99,7 +121,95 @@ export class TocOutlineController {
       const row = document.createElement("div");
       row.className = "toc-item";
       row.dataset.headingId = item.id;
+      if (item.line !== undefined) {
+        row.dataset.line = String(item.line);
+      }
       row.style.paddingLeft = `${6 + (item.level - minLevel) * 12}px`;
+
+      if (!query && item.line !== undefined && this.deps.onReorderSection) {
+        const sourceLine = item.line;
+        row.addEventListener("mousedown", (e) => {
+          if (e.button !== 0 || (e.target as HTMLElement).closest(".toc-fold-btn")) return;
+          if (this.deps.canReorderSections && !this.deps.canReorderSections()) return;
+
+          const startY = e.clientY;
+          let dragging = false;
+          let dropTargetLine: number | null = null;
+          let dropPosition: "before" | "after" = "before";
+
+          const clearIndicators = () => {
+            this.elTocList
+              .querySelectorAll<HTMLElement>(".toc-item")
+              .forEach((el) =>
+                el.classList.remove("is-dragging", "toc-drop-before", "toc-drop-after")
+              );
+          };
+
+          const onMove = (ev: MouseEvent) => {
+            if (!dragging && Math.abs(ev.clientY - startY) > 5) {
+              dragging = true;
+              row.classList.add("is-dragging");
+              document.body.style.cursor = "grabbing";
+              document.body.style.userSelect = "none";
+            }
+            if (!dragging) return;
+
+            clearIndicators();
+            row.classList.add("is-dragging");
+            dropTargetLine = null;
+
+            const rows = Array.from(
+              this.elTocList.querySelectorAll<HTMLElement>(".toc-item[data-line]")
+            );
+            for (const candidate of rows) {
+              const rect = candidate.getBoundingClientRect();
+              if (ev.clientY >= rect.top && ev.clientY <= rect.bottom) {
+                const candLine = Number(candidate.dataset.line);
+                if (Number.isFinite(candLine) && candLine !== sourceLine) {
+                  dropTargetLine = candLine;
+                  dropPosition = ev.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                  candidate.classList.add(
+                    dropPosition === "before" ? "toc-drop-before" : "toc-drop-after"
+                  );
+                }
+                break;
+              }
+            }
+          };
+
+          const cleanupDrag = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            window.removeEventListener("blur", onCancel);
+            clearIndicators();
+            document.body.style.cursor = "";
+            document.body.style.userSelect = "";
+          };
+
+          const onCancel = () => {
+            cleanupDrag();
+            dragging = false;
+            dropTargetLine = null;
+          };
+
+          const onUp = () => {
+            cleanupDrag();
+            if (dragging) {
+              this.suppressNextTocClick = true;
+              window.setTimeout(() => {
+                this.suppressNextTocClick = false;
+              }, 0);
+              if (dropTargetLine !== null && dropTargetLine !== sourceLine) {
+                this.deps.onReorderSection?.(sourceLine, dropTargetLine, dropPosition);
+              }
+            }
+          };
+
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+          window.addEventListener("blur", onCancel);
+        });
+      }
 
       if (hasChildren) {
         const foldBtn = document.createElement("button");
@@ -129,6 +239,7 @@ export class TocOutlineController {
       row.appendChild(label);
 
       const jumpToHeading = () => {
+        if (this.suppressNextTocClick) return;
         this.deps.recordNavPosition();
         if (this.deps.isWysiwygActive() && item.line) {
           this.deps.jumpToEditorLine(item.line);
@@ -175,12 +286,76 @@ export class TocOutlineController {
     });
   }
 
-  public updateActiveItem(overrideLine?: number): void {
-    if (this.headings.length === 0 || this.elTocSidebar.classList.contains("hidden")) {
+  public updateBreadcrumb(overrideLine?: number): void {
+    const el = this.elBreadcrumb;
+    if (!el) return;
+    if (!this.breadcrumbVisible || this.headings.length === 0) {
+      this.lastBreadcrumbSig = "";
+      el.classList.add("hidden");
+      el.innerHTML = "";
       return;
     }
+    const refLine = overrideLine ?? this.deps.getCursorLine();
+    const trail = computeHeadingBreadcrumbTrail(this.headings, refLine);
+    if (trail.length === 0) {
+      this.lastBreadcrumbSig = "";
+      el.classList.add("hidden");
+      el.innerHTML = "";
+      return;
+    }
+    const sig = trail.map((h) => `${h.id}:${h.line ?? ""}:${h.text}`).join("|");
+    if (sig === this.lastBreadcrumbSig && !el.classList.contains("hidden")) {
+      return;
+    }
+    this.lastBreadcrumbSig = sig;
+    el.innerHTML = "";
+    trail.forEach((item, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement("span");
+        sep.className = "heading-breadcrumb-sep";
+        sep.textContent = "›";
+        el.appendChild(sep);
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "heading-breadcrumb-item";
+      btn.textContent = item.text;
+      btn.title = item.text;
+      btn.addEventListener("click", () => {
+        this.deps.recordNavPosition();
+        if (this.deps.isWysiwygActive() && item.line) {
+          this.deps.jumpToEditorLine(item.line);
+        } else {
+          this.deps.scrollToPreviewAnchor(item.id);
+        }
+        this.setActiveItem(item.id);
+        this.deps.recordNavPosition();
+      });
+      el.appendChild(btn);
+    });
+    el.classList.remove("hidden");
+  }
+
+  public setBreadcrumbVisible(visible: boolean): void {
+    this.breadcrumbVisible = visible;
+    if (!this.elBreadcrumb) return;
+    if (!visible) {
+      this.elBreadcrumb.classList.add("hidden");
+    } else if (this.headings.length > 0) {
+      this.updateBreadcrumb();
+    }
+  }
+
+  public updateActiveItem(overrideLine?: number): void {
+    if (this.headings.length === 0) {
+      this.updateBreadcrumb(overrideLine);
+      return;
+    }
+    const tocVisible = !this.elTocSidebar.classList.contains("hidden");
     if (this.deps.isWysiwygActive()) {
       const refLine = overrideLine ?? this.deps.getCursorLine();
+      this.updateBreadcrumb(refLine);
+      if (!tocVisible) return;
       let activeId = this.headings[0]?.id ?? "";
       for (const h of this.headings) {
         if (h.line !== undefined && h.line <= refLine) {
@@ -194,8 +369,9 @@ export class TocOutlineController {
       }
       return;
     }
+
     const paneTop = this.elPreviewPane.getBoundingClientRect().top;
-    let activeId = this.headings[0]?.id ?? "";
+    let activeHeading: TocHeadingItem | undefined = this.headings[0];
     for (const h of this.headings) {
       const escaped =
         typeof CSS !== "undefined" && typeof CSS.escape === "function"
@@ -205,14 +381,15 @@ export class TocOutlineController {
       if (el) {
         const top = el.getBoundingClientRect().top - paneTop;
         if (top <= 48) {
-          activeId = h.id;
+          activeHeading = h;
         } else {
           break;
         }
       }
     }
-    if (activeId) {
-      this.setActiveItem(activeId);
+    this.updateBreadcrumb(overrideLine ?? activeHeading?.line);
+    if (tocVisible && activeHeading) {
+      this.setActiveItem(activeHeading.id);
     }
   }
 

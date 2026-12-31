@@ -97,6 +97,8 @@ export class SettingsModalController {
       settings.restoreLastSession;
     (document.getElementById("set-hot-exit") as HTMLInputElement).checked = settings.hotExit;
     (document.getElementById("set-auto-save") as HTMLInputElement).checked = settings.autoSave;
+    const chkTypewriter = document.getElementById("set-typewriter-mode") as HTMLInputElement | null;
+    if (chkTypewriter) chkTypewriter.checked = Boolean(settings.typewriterMode);
     (document.getElementById("set-floating-bar") as HTMLInputElement).checked =
       settings.showFloatingToolbar;
     const chkUpdates = document.getElementById("set-check-updates") as HTMLInputElement | null;
@@ -237,6 +239,8 @@ export class SettingsModalController {
       ).checked;
       settings.hotExit = (document.getElementById("set-hot-exit") as HTMLInputElement).checked;
       settings.autoSave = (document.getElementById("set-auto-save") as HTMLInputElement).checked;
+      const chkTypewriter = document.getElementById("set-typewriter-mode") as HTMLInputElement | null;
+      if (chkTypewriter) settings.typewriterMode = chkTypewriter.checked;
       settings.showFloatingToolbar = (
         document.getElementById("set-floating-bar") as HTMLInputElement
       ).checked;

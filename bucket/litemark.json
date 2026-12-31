@@ -1,0 +1,36 @@
+{
+  "version": "1.5.0",
+  "description": "Lightweight native Windows Markdown editor, previewer, and offline exporter (Tauri 2 + CodeMirror 6)",
+  "homepage": "https://github.com/lgguan/lite-mark",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/lgguan/lite-mark/releases/download/v1.5.0/LiteMark_1.5.0_x64-portable.zip",
+      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "bin": [
+    "litemark.exe",
+    "lm.exe"
+  ],
+  "shortcuts": [
+    [
+      "litemark.exe",
+      "LiteMark"
+    ]
+  ],
+  "persist": "data",
+  "checkver": {
+    "github": "https://github.com/lgguan/lite-mark"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/lgguan/lite-mark/releases/download/v$version/LiteMark_$version_x64-portable.zip",
+        "hash": {
+          "url": "$baseurl/SHA256SUMS.txt"
+        }
+      }
+    }
+  }
+}

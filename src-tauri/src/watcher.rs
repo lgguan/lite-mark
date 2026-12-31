@@ -120,6 +120,17 @@ impl FileWatcherManager {
                     };
                     for raw_path in &event.paths {
                         let norm = normalize_key(raw_path);
+                        let is_rename_suppressed = matches!(
+                            event.kind,
+                            EventKind::Modify(ModifyKind::Name(_))
+                        ) && guard
+                            .suppressed_until
+                            .get(&norm)
+                            .map(|until| now < *until)
+                            .unwrap_or(false);
+                        if is_rename_suppressed {
+                            continue;
+                        }
                         let Ok(rel_norm) = norm.strip_prefix(root) else {
                             continue;
                         };
@@ -295,10 +306,14 @@ impl FileWatcherManager {
 
     pub fn suppress_briefly(&self, path: &Path) {
         let key = normalize_key(path);
+        let now = Instant::now();
         if let Ok(mut guard) = self.inner.lock() {
+            if guard.suppressed_until.len() > 256 {
+                guard.suppressed_until.retain(|_, until| now < *until);
+            }
             guard
                 .suppressed_until
-                .insert(key, Instant::now() + Duration::from_millis(900));
+                .insert(key, now + Duration::from_millis(900));
         }
     }
 }

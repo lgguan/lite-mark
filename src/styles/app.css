@@ -943,6 +943,72 @@ html[data-theme="dark"] .icon-btn.active {
   padding: 24px 32px 64px;
 }
 
+.editor-pane.typewriter-mode .cm-content {
+  padding-bottom: 45vh !important;
+}
+
+/* Sticky Heading Breadcrumb */
+.heading-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 14px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-light);
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-x: auto;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.heading-breadcrumb::-webkit-scrollbar {
+  height: 0;
+}
+
+.heading-breadcrumb-item {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.heading-breadcrumb-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.heading-breadcrumb-item:last-child {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.heading-breadcrumb-sep {
+  color: var(--text-muted);
+  user-select: none;
+  opacity: 0.7;
+}
+
+/* Outline Drag-and-Drop Reorder Indicators */
+.toc-item.is-dragging {
+  opacity: 0.45;
+}
+
+.toc-item.toc-drop-before {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+
+.toc-item.toc-drop-after {
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+
 .workspace.view-preview .primary-panes-inner > .editor-pane,
 .workspace.view-preview .primary-panes-inner > .split-resizer {
   display: none;

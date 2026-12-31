@@ -37,19 +37,30 @@ jobs:
         shell: pwsh
         run: .\scripts\build-release.ps1
 
-      - name: Generate SHA-256 checksums
+      - name: Generate SHA-256 checksums and Scoop manifest
         shell: pwsh
         run: |
           $bundleDir = "src-tauri\target\release\bundle"
-          $files = @(
-            Get-ChildItem "$bundleDir\nsis\LiteMark_*_x64-setup.exe"
-            Get-ChildItem "$bundleDir\portable\LiteMark_*_x64-portable.zip"
-          )
+          $nsis = Get-ChildItem "$bundleDir\nsis\LiteMark_*_x64-setup.exe" | Select-Object -First 1
+          $portable = Get-ChildItem "$bundleDir\portable\LiteMark_*_x64-portable.zip" | Select-Object -First 1
+          $files = @($nsis, $portable) | Where-Object { $_ -ne $null }
           $lines = foreach ($f in $files) {
             $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($f.Name)"
           }
           Set-Content -Path "$bundleDir\SHA256SUMS.txt" -Value $lines -Encoding UTF8
+
+          $pkgVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF -like "refs/tags/v*" -and $env:GITHUB_REF_NAME -ne "v$pkgVersion") {
+            throw "Tag $($env:GITHUB_REF_NAME) does not match package.json version v$pkgVersion"
+          }
+          $portableHash = (Get-FileHash -Path $portable.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifest = Get-Content "bucket\litemark.json" -Raw | ConvertFrom-Json
+          $manifest.version = $pkgVersion
+          $manifest.architecture.'64bit'.url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$pkgVersion/$($portable.Name)"
+          $manifest.architecture.'64bit'.hash = $portableHash
+          $jsonOut = $manifest | ConvertTo-Json -Depth 10
+          Set-Content -Path "$bundleDir\litemark.json" -Value $jsonOut -Encoding UTF8
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -61,3 +72,22 @@ jobs:
             src-tauri/target/release/bundle/nsis/LiteMark_*_x64-setup.exe
             src-tauri/target/release/bundle/portable/LiteMark_*_x64-portable.zip
             src-tauri/target/release/bundle/SHA256SUMS.txt
+            src-tauri/target/release/bundle/litemark.json
+
+      - name: Sync Scoop bucket manifest on main
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $pkgVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          Copy-Item "src-tauri\target\release\bundle\litemark.json" "bucket\litemark.json" -Force
+          if (git status --porcelain bucket/litemark.json) {
+            git add bucket/litemark.json
+            git commit -m "chore(scoop): update litemark manifest to v$pkgVersion [skip ci]"
+            git push origin main
+          }

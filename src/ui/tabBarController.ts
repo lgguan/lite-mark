@@ -172,10 +172,21 @@ export class TabBarController {
           }
         };
 
-        const onUp = () => {
+        const cleanupDrag = () => {
           window.removeEventListener("mousemove", onMove);
           window.removeEventListener("mouseup", onUp);
+          window.removeEventListener("blur", onCancel);
           clearIndicators();
+        };
+
+        const onCancel = () => {
+          cleanupDrag();
+          dragging = false;
+          dropTargetId = null;
+        };
+
+        const onUp = () => {
+          cleanupDrag();
           if (dragging) {
             this.suppressNextTabClick = true;
             window.setTimeout(() => {
@@ -190,6 +201,7 @@ export class TabBarController {
 
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);
+        window.addEventListener("blur", onCancel);
       });
 
       btn.addEventListener("dblclick", (e) => {

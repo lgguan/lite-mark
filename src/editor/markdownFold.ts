@@ -1,40 +1,49 @@
-import { foldService } from "@codemirror/language";
+import { foldService, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
-
-interface FenceState {
-  char: "`" | "~";
-  len: number;
-}
-
-function matchFenceOpen(lineText: string): FenceState | null {
-  const m = lineText.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
-  if (!m) return null;
-  const ch = m[1][0] as "`" | "~";
-  // CommonMark: backtick fence info string cannot contain backticks
-  if (ch === "`" && lineText.slice(m[0].length).includes("`")) return null;
-  return { char: ch, len: m[1].length };
-}
-
-function isFenceClose(lineText: string, fence: FenceState): boolean {
-  const m = lineText.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/);
-  if (!m) return false;
-  return m[1][0] === fence.char && m[1].length >= fence.len;
-}
+import { FenceState, isFenceClose, matchFenceOpen } from "./fenceUtils";
 
 function matchAtxHeadingLevel(lineText: string): number {
   const m = lineText.match(/^[ \t]{0,3}(#{1,6})(?:[ \t]+|$)/);
   return m ? m[1].length : 0;
 }
 
-/** Check whether the 1-based line number is inside an open fenced code block before it. */
-function isLineInsideFence(state: EditorState, targetLineNo: number): boolean {
+/** Check whether 1-based line lies inside leading YAML frontmatter (`---` ... `---`). */
+function isLineInFrontmatter(state: EditorState, lineNo: number): boolean {
+  const doc = state.doc;
+  if (doc.lines < 2 || doc.line(1).text.trim() !== "---") return false;
+  for (let ln = 2; ln <= doc.lines; ln++) {
+    const t = doc.line(ln).text.trim();
+    if (t === "---" || t === "...") {
+      return lineNo <= ln;
+    }
+    if (ln > 200) return false;
+  }
+  return false;
+}
+
+/**
+ * O(log N) check via CodeMirror's Lezer syntax tree when available,
+ * falling back to linear scan only when the tree hasn't parsed up to `lineStart`.
+ */
+function isLineInsideFence(state: EditorState, lineNo: number, lineStart: number): boolean {
+  if (lineNo <= 1) return false;
+  const tree = syntaxTree(state);
+  if (tree.length > lineStart) {
+    let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(lineStart, 1);
+    while (node) {
+      if (node.name === "FencedCode") {
+        // Opening fence line itself is not "inside" an outer fence
+        return state.doc.lineAt(node.from).number < lineNo;
+      }
+      node = node.parent;
+    }
+    return false;
+  }
   let activeFence: FenceState | null = null;
-  for (let ln = 1; ln < targetLineNo; ln++) {
+  for (let ln = 1; ln < lineNo; ln++) {
     const text = state.doc.line(ln).text;
     if (activeFence) {
-      if (isFenceClose(text, activeFence)) {
-        activeFence = null;
-      }
+      if (isFenceClose(text, activeFence)) activeFence = null;
     } else {
       const opened = matchFenceOpen(text);
       if (opened) activeFence = opened;
@@ -56,9 +65,11 @@ export function computeMarkdownFoldRange(
   const startLine = doc.lineAt(lineStart);
   const startText = startLine.text;
 
+  if (isLineInFrontmatter(state, startLine.number)) return null;
+
   // 1. Fenced code block folding (fast fallback even outside Lezer viewport)
   const fence = matchFenceOpen(startText);
-  if (fence && !isLineInsideFence(state, startLine.number)) {
+  if (fence && !isLineInsideFence(state, startLine.number, startLine.from)) {
     for (let ln = startLine.number + 1; ln <= doc.lines; ln++) {
       const line = doc.line(ln);
       if (isFenceClose(line.text, fence)) {
@@ -72,7 +83,7 @@ export function computeMarkdownFoldRange(
   // 2. ATX heading section folding (# ~ ######)
   const level = matchAtxHeadingLevel(startText);
   if (level === 0) return null;
-  if (isLineInsideFence(state, startLine.number)) return null;
+  if (isLineInsideFence(state, startLine.number, startLine.from)) return null;
 
   let endLineNo = doc.lines;
   let activeFence: FenceState | null = null;

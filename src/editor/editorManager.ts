@@ -1,8 +1,11 @@
 import {
+  copyLineDown,
   defaultKeymap,
   history,
   historyKeymap,
   indentWithTab,
+  moveLineDown,
+  moveLineUp,
 } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import {
@@ -18,7 +21,12 @@ import {
   unfoldAll,
 } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
+import {
+  highlightSelectionMatches,
+  search,
+  searchKeymap,
+  selectNextOccurrence,
+} from "@codemirror/search";
 import { Compartment, EditorSelection, EditorState, Extension, Prec } from "@codemirror/state";
 import {
   EditorView,
@@ -180,6 +188,30 @@ export function tryWrapSelectionText(selected: string, keyChar: string): string 
   return `${keyChar}${selected}${closeChar}`;
 }
 
+/**
+ * If the user has non-empty single-line text selected (not already a URL/link)
+ * and pastes a clean http(s) URL, wrap the selection into `[selected](url)`.
+ */
+export function formatSmartUrlPaste(selected: string, clipboardText: string): string | null {
+  if (!selected || selected.includes("\n") || selected.includes("\r")) return null;
+  const trimmedSel = selected.trim();
+  if (!trimmedSel) return null;
+  if (/^https?:\/\//i.test(trimmedSel) || /^\[[^\]]+\]\([^)]+\)$/.test(trimmedSel)) return null;
+
+  const url = clipboardText.trim();
+  if (!/^https?:\/\/[^\s<>]+$/i.test(url)) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  } catch {
+    return null;
+  }
+
+  const dest = /[()]/.test(url) ? `<${url}>` : url;
+  const escapedLabel = selected.replace(/([[\]])/g, "\\$1");
+  return `[${escapedLabel}](${dest})`;
+}
+
 export interface EditorAppearance {
   theme: "light" | "dark";
   fontSize: number;
@@ -188,6 +220,7 @@ export interface EditorAppearance {
   livePreview?: boolean;
   docPath?: string | null;
   readOnly?: boolean;
+  typewriterMode?: boolean;
 }
 
 export class EditorManager {
@@ -201,6 +234,7 @@ export class EditorManager {
   private readOnlyCompartment = new Compartment();
   private currentTheme: "light" | "dark";
   private currentDocPath: string | null = null;
+  private typewriterMode = false;
   private callbacks: EditorManagerCallbacks;
   private lastPointerPos: { x: number; y: number } | null = null;
   private suppressSelectionPopup = false;
@@ -221,6 +255,7 @@ export class EditorManager {
     this.callbacks = callbacks;
     this.currentTheme = appearance.theme;
     this.currentDocPath = appearance.docPath ?? null;
+    this.typewriterMode = Boolean(appearance.typewriterMode);
     const state = this.createState(initialContent, appearance);
     this.view = new EditorView({
       state,
@@ -285,6 +320,7 @@ export class EditorManager {
       history(),
       markdownFoldService,
       foldGutter({ openText: "▾", closedText: "▸" }),
+      EditorState.allowMultipleSelections.of(true),
       drawSelection(),
       bracketMatching(),
       highlightActiveLine(),
@@ -310,7 +346,9 @@ export class EditorManager {
       ),
       this.keymapCompartment.of(keymap.of(this.buildMarkdownKeymap(appearance.shortcuts))),
       EditorView.inputHandler.of((view, from, to, text) => {
-        if (view.state.readOnly || view.composing || from >= to) return false;
+        if (view.state.readOnly || view.composing || from >= to || view.state.selection.ranges.length > 1) {
+          return false;
+        }
         const wrapped = tryWrapSelectionText(view.state.doc.sliceString(from, to), text);
         if (!wrapped) return false;
         view.dispatch({
@@ -368,6 +406,10 @@ export class EditorManager {
         ])
       ),
       keymap.of([
+        { key: "Mod-d", run: selectNextOccurrence, preventDefault: true },
+        { key: "Alt-ArrowUp", run: moveLineUp },
+        { key: "Alt-ArrowDown", run: moveLineDown },
+        { key: "Mod-Shift-d", run: copyLineDown },
         ...searchKeymap.filter((b) => b.key !== "Mod-f" && b.key !== "Mod-g"),
         ...foldKeymap,
         ...historyKeymap,
@@ -393,6 +435,20 @@ export class EditorManager {
             this.callbacks.onFloatingToolbarRequest(null);
           }
           this.updateSlashMenu(update.view);
+          if (
+            this.typewriterMode &&
+            sel.empty &&
+            (update.docChanged ||
+              update.transactions.some((tr) => !tr.isUserEvent("select.pointer")))
+          ) {
+            window.requestAnimationFrame(() => {
+              if (!this.view.dom.isConnected) return;
+              const curHead = this.view.state.selection.main.head;
+              this.view.dispatch({
+                effects: EditorView.scrollIntoView(curHead, { y: "center" }),
+              });
+            });
+          }
         }
       }),
       EditorView.domEventHandlers({
@@ -436,6 +492,30 @@ export class EditorManager {
           if (view.state.readOnly) {
             event.preventDefault();
             return true;
+          }
+          const ranges = view.state.selection.ranges;
+          if (ranges.some((r) => !r.empty)) {
+            const plain = event.clipboardData?.getData("text/plain") ?? "";
+            const allSmart = ranges.every(
+              (r) => !r.empty && formatSmartUrlPaste(view.state.doc.sliceString(r.from, r.to), plain) !== null
+            );
+            if (allSmart) {
+              event.preventDefault();
+              view.dispatch(
+                view.state.changeByRange((range) => {
+                  const smartLink = formatSmartUrlPaste(
+                    view.state.doc.sliceString(range.from, range.to),
+                    plain
+                  )!;
+                  return {
+                    changes: { from: range.from, to: range.to, insert: smartLink },
+                    range: EditorSelection.cursor(range.from + smartLink.length),
+                  };
+                }),
+                { userEvent: "input.paste" }
+              );
+              return true;
+            }
           }
           // Excel/Word copy both `text/html` (table/rich text) and a fallback `image/png`; prefer rich HTML when present,
           // except when the HTML is just a single standalone `<img>` wrapper (e.g. `<p><img src="file:///Temp/..."></p>`).
@@ -540,6 +620,7 @@ export class EditorManager {
   }
 
   public swapState(nextState: EditorState, appearance: EditorAppearance): void {
+    this.closeSlashMenu();
     this.suppressSelectionPopup = true;
     try {
       this.view.setState(nextState);
@@ -561,6 +642,7 @@ export class EditorManager {
 
     this.currentTheme = appearance.theme;
     this.currentDocPath = nextPath;
+    this.typewriterMode = Boolean(appearance.typewriterMode);
 
     const effects = [
       this.themeCompartment.reconfigure(

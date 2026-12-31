@@ -1,7 +1,7 @@
 ---
 title: LiteMark 功能指南与语法测试
 author: LiteMark Contributors
-version: 1.4.0
+version: 1.5.0
 ---
 
 # LiteMark — 轻量级 Windows Markdown 编辑器
@@ -14,7 +14,8 @@ version: 1.4.0
 - **顺手写作与高效编辑**：
   - **标题与代码块折叠**：WYSIWYG 模式下悬停标题文字紧左侧即可点击 `▾`/`▸` 折叠章节，源码/分屏支持侧边槽折叠与 `Ctrl+Shift+[` / `]`、全部折叠/展开。
   - **原地可视化表格编辑**：WYSIWYG 下支持格内编辑、悬浮工具栏增删行列、列排序、列/行/单元格独立对齐、一键复制富文本与 Markdown 源码切换。
-  - **一键整理与章节重排**：`Alt+Shift+F` 一键整理当前文档（自动对齐所有表格、规范标题空格与空行，跳过 Frontmatter 与代码块）；`Alt+Shift+↑/↓` 整体上下移动当前章节。
+  - **一键整理与章节重排**：`Alt+Shift+F` 一键整理当前文档（自动对齐表格、重编有序列表序号、规范标题空格与空行，跳过 Frontmatter 与代码块）；`Alt+Shift+↑/↓` 快捷键或 **右侧大纲拖拽** 整体重排章节；顶部提供 **章节面包屑** 一键跳回父标题。
+  - **Typora + Sublime 级微交互**：选中文字粘贴 URL 自动生成 `[文字](URL)`；可选 **打字机居中模式**（当前行保持垂直居中）；支持 `Ctrl+D` 多光标、`Alt+↑/↓` 移动行、`Ctrl+Shift+D` 复制行与有序列表回车自动顺延编号。
   - **本地模板 & 图片快捷缩放**：右键 `+` 新建按钮或命令面板从 `templates/*.md` 新建文档（支持 `{{date}}` / `{{time}}` / `{{title}}` 变量）；WYSIWYG 与预览区右键图片可一键切换 `25% / 50% / 75% / 100%` 缩放比例、定位文件或安全移入回收站。
 - **轻量工作区与双向链接（零配置纯文件）**：
   - 左侧工作区目录树支持实时监听、过滤、新建/重命名/回收站删除与文件夹拖拽打开；重命名 `.md` 时自动扫描并提示同步更新所有 `[[Wiki]]` 与相对路径引用。
@@ -25,9 +26,15 @@ version: 1.4.0
 
 ## 2. 安装方式与命令行 (`lm`)
 
-- **NSIS 安装包**：运行 `LiteMark_1.4.0_x64-setup.exe`，自动安装至 `%LOCALAPPDATA%\LiteMark` 并配置 `lm` 命令行。
+- **Scoop 安装（推荐，支持一键升级）**：
+  ```powershell
+  scoop bucket add litemark https://github.com/lgguan/lite-mark
+  scoop install litemark
+  ```
+  自动配置 `lm` 命令行与开始菜单快捷方式，并持久化 `data/` 目录（升级不丢草稿、模板与自定义样式）。
+- **NSIS 安装包**：运行 `LiteMark_1.5.0_x64-setup.exe`，自动安装至 `%LOCALAPPDATA%\LiteMark` 并配置 `lm` 命令行。
 - **脚本安装（开发者）**：`.\scripts\install-user.ps1 -CloseRunning`（单用户免管理员，注册 `.md` 右键菜单与默认关联）。
-- **免安装便携包**：解压 `LiteMark_1.4.0_x64-portable.zip` 即可直接运行（检测到同目录 `portable.marker` 自动将草稿与状态保存在本地 `data/` 目录）。
+- **免安装便携包**：解压 `LiteMark_1.5.0_x64-portable.zip` 即可直接运行（检测到同目录 `portable.marker` 自动将草稿与状态保存在本地 `data/` 目录）。
 - **一键发布打包**：`.\scripts\build-release.ps1`（自动跑全量测试并同时产出 NSIS 安装包与 Portable ZIP）。
 
 常用命令行用法（非阻塞转发至已有实例）：
@@ -53,7 +60,9 @@ version: 1.4.0
 | 跳转后退 / 前进 | `Alt+←` / `Alt+→` | 同时支持鼠标前进/后退侧键 |
 | 工作区 / 章节大纲 / 双栏对比 / 专注 | `Ctrl+Shift+B` / `O` / `Ctrl+\` / `F11` | `Esc` 退出专注模式与灯箱 |
 | 字体缩放 / 重置 / 只读锁定 | `Ctrl+=` / `-` / `0` / `Ctrl+Alt+R` | 同时支持 `Ctrl+滚轮` 缩放、`Ctrl+中键` 或点击字号气泡复位 |
-| 一键整理文档 / 章节上下移动 | `Alt+Shift+F` / `Alt+Shift+↑/↓` | 自动对齐表格并清理空行；同级章节整体交换顺序 |
+| 一键整理文档 / 章节上下移动 | `Alt+Shift+F` / `Alt+Shift+↑/↓` | 自动对齐表格与列表编号并清理空行；同级章节整体交换顺序 |
+| 多光标 / 移动行 / 复制行 | `Ctrl+D` / `Alt+↑/↓` / `Ctrl+Shift+D` | Sublime 风格多光标与行编辑；选中文字粘贴 URL 自动成链 |
+| 打字机居中模式 | `Ctrl+Alt+T` | 编辑时当前行保持视口垂直居中（可在设置中自定义） |
 | 折叠 / 展开标题与代码块 | `Ctrl+Shift+[` / `Ctrl+Shift+]` | WYSIWYG 模式下悬停标题左侧直接点击 `▾`/`▸` |
 | 纯文本粘贴 | `Ctrl+Shift+V` | 跳过 HTML 转 Markdown 逻辑 |
 | 加粗 / 斜体 / 高亮 / 删除线 / 代码 | `Ctrl+B` / `I` / `Ctrl+Shift+H` / `Alt+Shift+S` / `Ctrl+E` | 支持选中成对包裹与二次取消 |

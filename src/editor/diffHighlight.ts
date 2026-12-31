@@ -66,7 +66,8 @@ export function computeLineDiff(leftText: string, rightText: string): CompareDif
   let foundD = -1;
 
   for (let d = 0; d <= maxD; d++) {
-    trace.push(v.slice());
+    // Store only the active [-d..+d] band instead of copying the entire 2*maxD+1 array
+    trace.push(v.slice(offset - d, offset + d + 1));
     for (let k = -d; k <= d; k += 2) {
       let x: number;
       if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
@@ -103,8 +104,8 @@ export function computeLineDiff(leftText: string, rightText: string): CompareDif
     const prev = trace[d];
     const k = x - y;
     const prevK =
-      k === -d || (k !== d && prev[offset + k - 1] < prev[offset + k + 1]) ? k + 1 : k - 1;
-    const prevX = prev[offset + prevK];
+      k === -d || (k !== d && prev[d + k - 1] < prev[d + k + 1]) ? k + 1 : k - 1;
+    const prevX = prev[d + prevK];
     const prevY = prevX - prevK;
     while (x > prevX && y > prevY) {
       ops.push({ kind: 0, li: x - 1, ri: y - 1 });

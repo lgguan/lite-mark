@@ -2,6 +2,20 @@
 
 All notable changes to **LiteMark** are documented in this file.
 
+## [1.5.0] - 2026-12-31
+
+### Added
+- **Smart Paste URL**: Pasting an `http://` or `https://` URL over selected text automatically wraps it into a Markdown link `[selected](url)` (with `<url>` escaping when URLs contain parentheses).
+- **Typewriter Mode**: Toggle from Settings or Command Palette (`view:typewriter`) to keep the active editing line vertically centered in the viewport.
+- **Sublime-Style Multi-Cursor & Line Editing**: Added `Ctrl+D` (select next occurrence), `Alt+↑/↓` (move current line up/down), and `Ctrl+Shift+D` (duplicate line/selection).
+- **Smart Ordered List Auto-Renumbering**: Pressing Enter inside a numbered list (`1. / 2. / 3.`) automatically renumbers subsequent sibling items in the same transaction; `Alt+Shift+F` Format Document also normalizes ordered list numbering.
+- **Outline Drag-and-Drop Section Reorder**: Drag any heading in the right-hand Outline sidebar to move its entire section (including nested subsections and body) before or after another heading in a single undoable transaction.
+- **Sticky Heading Breadcrumb**: Displays the current ancestor heading hierarchy above the document pane with one-click jump back to any parent section.
+- **Scoop Package Support (`bucket/litemark.json`)**: Install and update LiteMark directly via Scoop (`scoop bucket add litemark https://github.com/lgguan/lite-mark && scoop install litemark`) with automatic `lm` CLI shims, Start Menu shortcut, `data/` persistence, and CI-synced SHA-256 hashes.
+
+### Refactored
+- **Extracted `contextMenuBuilder.ts`**: Moved editor, preview, and image context menu builders out of `src/main.ts` into `src/ui/contextMenuBuilder.ts`.
+
 ## [1.4.0] - 2026-12-31
 
 ### Added

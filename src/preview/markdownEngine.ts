@@ -12,6 +12,7 @@ import hljs from "highlight.js/lib/common";
 import yaml from "js-yaml";
 import DOMPurify from "dompurify";
 import { t } from "../i18n";
+import { isValidInlineTagName } from "../editor/fenceUtils";
 import { parseWikiLinkInner } from "../editor/noteLinks";
 
 type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
@@ -275,16 +276,15 @@ function inlineTagPlugin(md: MarkdownIt): void {
     if (state.src.charCodeAt(start) !== 0x23) return false; // '#'
     if (start > 0) {
       const prev = state.src[start - 1];
+      if (prev === "(" && start >= 2 && state.src[start - 2] === "]") return false;
       if (!/[\s([（【,，、;；]/.test(prev)) return false;
     }
 
     const rest = state.src.slice(start + 1);
-    const m = rest.match(/^([^\s#`()[\]{}<>,，。、;；:：!?！？"'\\]+)/);
+    const m = rest.match(/^([\p{L}\p{N}_/-]+)/u);
     if (!m) return false;
-    const raw = m[1].replace(/[/-]+$/, "");
+    const raw = isValidInlineTagName(m[1]);
     if (!raw) return false;
-    if (!/[\p{L}]/u.test(raw)) return false;
-    if (/^[0-9a-f]{3}$|^[0-9a-f]{4}$|^[0-9a-f]{6}$|^[0-9a-f]{8}$/i.test(raw)) return false;
 
     if (!silent) {
       const open = state.push("lm_inline_tag_open", "span", 1);

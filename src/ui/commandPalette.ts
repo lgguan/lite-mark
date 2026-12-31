@@ -111,6 +111,7 @@ export const COMMAND_LIST: CommandItem[] = [
   { id: "view:sidebar", labelKey: "cmd.view:sidebar" },
   { id: "view:toc", labelKey: "cmd.view:toc" },
   { id: "view:focus", labelKey: "cmd.view:focus" },
+  { id: "view:typewriter", labelKey: "cmd.view:typewriter" },
   { id: "view:fold-toggle", labelKey: "cmd.view:fold-toggle" },
   { id: "view:fold-all", labelKey: "cmd.view:fold-all" },
   { id: "view:unfold-all", labelKey: "cmd.view:unfold-all" },

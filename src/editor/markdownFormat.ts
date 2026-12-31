@@ -1,23 +1,5 @@
+import { FenceState, findFrontmatterEndIndex, isFenceClose, matchFenceOpen } from "./fenceUtils";
 import { formatTableLines, parseTableAtLine } from "./tableCommands";
-
-interface FenceState {
-  char: "`" | "~";
-  len: number;
-}
-
-function matchFenceOpen(line: string): FenceState | null {
-  const m = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
-  if (!m) return null;
-  const ch = m[1][0] as "`" | "~";
-  if (ch === "`" && line.slice(m[0].length).includes("`")) return null;
-  return { char: ch, len: m[1].length };
-}
-
-function isFenceClose(line: string, fence: FenceState): boolean {
-  const m = line.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/);
-  if (!m) return false;
-  return m[1][0] === fence.char && m[1].length >= fence.len;
-}
 
 function trimTrailingPreservingHardBreak(line: string): string {
   if (/^[ \t]*$/.test(line)) return "";
@@ -59,24 +41,16 @@ export function formatMarkdownDocument(source: string): string {
   let i = 0;
 
   // 1. Preserve leading YAML frontmatter verbatim
-  if (rawLines[0]?.trim() === "---") {
-    let closeIdx = -1;
-    for (let j = 1; j < rawLines.length; j++) {
-      if (rawLines[j].trim() === "---") {
-        closeIdx = j;
-        break;
-      }
-    }
-    if (closeIdx > 0) {
-      for (let j = 0; j <= closeIdx; j++) {
-        out.push(rawLines[j]);
-      }
-      i = closeIdx + 1;
-    }
+  const fmEnd = findFrontmatterEndIndex(rawLines);
+  for (let j = 0; j < fmEnd; j++) {
+    out.push(rawLines[j]);
   }
+  i = fmEnd;
 
   let activeFence: FenceState | null = null;
   let consecutiveBlanks = 0;
+  // Track active ordered list counters keyed by indentation length
+  const olCounters = new Map<number, number>();
 
   while (i < rawLines.length) {
     const line = rawLines[i];
@@ -94,6 +68,7 @@ export function formatMarkdownDocument(source: string): string {
     const opened = matchFenceOpen(line);
     if (opened) {
       activeFence = opened;
+      olCounters.clear();
       out.push(line.replace(/[ \t]+$/, ""));
       consecutiveBlanks = 0;
       i++;
@@ -104,6 +79,7 @@ export function formatMarkdownDocument(source: string): string {
     if (line.includes("|") && !/^[ \t]*>/.test(line)) {
       const parsed = parseTableAtLine(rawLines, i, 0);
       if (parsed && parsed.startLine === i) {
+        olCounters.clear();
         const formatted = formatTableLines(parsed.rows, parsed.alignments);
         for (const rowLine of formatted) {
           out.push(rowLine);
@@ -114,13 +90,31 @@ export function formatMarkdownDocument(source: string): string {
       }
     }
 
-    const cleaned = normalizeHeadingLine(trimTrailingPreservingHardBreak(line));
+    let cleaned = normalizeHeadingLine(trimTrailingPreservingHardBreak(line));
     if (cleaned === "") {
+      olCounters.clear();
       consecutiveBlanks++;
       if (consecutiveBlanks <= 1 && out.length > 0) {
         out.push("");
       }
     } else {
+      const olMatch = cleaned.match(/^([ \t]*)(\d+)\.([ \t]+)(.*)$/);
+      if (olMatch) {
+        const indentLen = olMatch[1].length;
+        // Clear deeper nested list counters when returning to shallower level
+        for (const key of Array.from(olCounters.keys())) {
+          if (key > indentLen) olCounters.delete(key);
+        }
+        const prev = olCounters.get(indentLen);
+        const nextNum = prev === undefined ? parseInt(olMatch[2], 10) : prev + 1;
+        olCounters.set(indentLen, nextNum);
+        cleaned = `${olMatch[1]}${nextNum}.${olMatch[3]}${olMatch[4]}`;
+      } else {
+        const leadSpaces = cleaned.match(/^([ \t]*)/)?.[1].length ?? 0;
+        for (const key of Array.from(olCounters.keys())) {
+          if (key >= leadSpaces) olCounters.delete(key);
+        }
+      }
       consecutiveBlanks = 0;
       out.push(cleaned);
     }
