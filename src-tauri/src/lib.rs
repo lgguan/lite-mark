@@ -14,10 +14,11 @@ use commands::export::{
 };
 use commands::file_ops::{
     cleanup_unused_images, clear_draft, create_workspace_folder, decode_markdown_bytes,
-    ensure_custom_css_file, find_workspace_backlinks, is_directory, list_workspace_entries,
-    list_workspace_files_recursive, load_drafts, move_to_trash, prune_drafts, read_custom_css,
-    read_markdown_file, rename_markdown_file, replace_workspace_text, resolve_data_dir,
-    reveal_in_explorer, save_draft, save_image_asset, save_image_from_path, search_workspace_text,
+    ensure_custom_css_file, find_workspace_backlinks, find_workspace_tags, is_directory,
+    list_workspace_entries, list_workspace_files_recursive, load_drafts, move_to_trash,
+    prune_drafts, read_custom_css, read_markdown_file, rename_markdown_file,
+    replace_workspace_text, resolve_data_dir, reveal_in_explorer, rewrite_workspace_note_links,
+    save_draft, save_image_asset, save_image_from_path, search_workspace_text,
     unwatch_markdown_file, unwatch_workspace_dir, watch_markdown_file, watch_workspace_dir,
     write_markdown_file,
 };
@@ -329,6 +330,8 @@ pub fn run() {
             search_workspace_text,
             replace_workspace_text,
             find_workspace_backlinks,
+            find_workspace_tags,
+            rewrite_workspace_note_links,
             save_draft,
             load_drafts,
             clear_draft,

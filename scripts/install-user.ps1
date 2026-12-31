@@ -370,7 +370,7 @@ Set-ItemProperty -Path 'Registry::HKEY_CURRENT_USER\Software\RegisteredApplicati
 # Installed Apps (Uninstall) entry (kept separate from NSIS Uninstall\LiteMark; Remove-CompetingInstallEntries above ensures single-entry)
 New-Item -Path $uninstallRegKey -Force | Out-Null
 Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayName' -Value 'LiteMark'
-Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayVersion' -Value '1.1.0'
+Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayVersion' -Value '1.2.0'
 Set-ItemProperty -Path $uninstallRegKey -Name 'Publisher' -Value 'LiteMark Contributors'
 Set-ItemProperty -Path $uninstallRegKey -Name 'DisplayIcon' -Value "$installedMain,0"
 Set-ItemProperty -Path $uninstallRegKey -Name 'InstallLocation' -Value $InstallDir

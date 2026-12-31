@@ -60,4 +60,22 @@ describe("UI shell & command/i18n contracts", () => {
       expect(w).toBe(h);
     });
   });
+
+  it("exposes v1.1.0 and v1.2.0 shell containers and controls in index.html", () => {
+    document.documentElement.innerHTML = indexHtml;
+    for (const id of [
+      "pinned-tabs-container",
+      "tabs-container",
+      "stats-popover",
+      "tags-section",
+      "btn-tags-toggle",
+      "tags-list",
+      "btn-edit-custom-css",
+      "btn-check-update",
+      "btn-lb-download-svg",
+      "btn-lb-download-png",
+    ]) {
+      expect(document.getElementById(id), `missing #${id}`).not.toBeNull();
+    }
+  });
 });

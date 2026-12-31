@@ -56,6 +56,14 @@ pub struct WorkspaceSearchHit {
     pub snippet: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTagGroup {
+    pub tag: String,
+    pub count: usize,
+    pub hits: Vec<WorkspaceSearchHit>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceReplaceResult {
@@ -993,6 +1001,401 @@ pub async fn find_workspace_backlinks(
     .map_err(|e| format!("检索反向链接失败: {e}"))?
 }
 
+fn is_tag_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '/')
+}
+
+fn extract_tags_from_line(line: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let mut i = 0usize;
+    let mut in_code = false;
+
+    while i < chars.len() {
+        let (_, ch) = chars[i];
+        if ch == '`' {
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        if !in_code && ch == '#' {
+            // Require `#` at line start or after whitespace/opening bracket/CJK punctuation (avoids URL#anchor)
+            let prev_ok = i == 0 || {
+                let prev = chars[i - 1].1;
+                prev.is_whitespace() || matches!(prev, '(' | '[' | '（' | '【' | ',' | '，' | '、' | ';' | '；')
+            };
+            if prev_ok && i + 1 < chars.len() {
+                let next_ch = chars[i + 1].1;
+                // Skip Markdown headings (`# Title`, `## Title`) and numeric fragments (`#123`)
+                if next_ch != '#' && !next_ch.is_whitespace() && is_tag_char(next_ch) {
+                    let start_byte = chars[i + 1].0;
+                    let mut j = i + 1;
+                    while j < chars.len() && is_tag_char(chars[j].1) {
+                        j += 1;
+                    }
+                    let end_byte = if j < chars.len() { chars[j].0 } else { line.len() };
+                    let raw = line[start_byte..end_byte].trim_end_matches(['/', '-']);
+                    let has_letter = raw.chars().any(|c| c.is_alphabetic());
+                    let looks_like_hex_color = matches!(raw.len(), 3 | 4 | 6 | 8)
+                        && raw.bytes().all(|b| b.is_ascii_hexdigit());
+                    if !raw.is_empty() && has_letter && !looks_like_hex_color {
+                        tags.push(raw.to_string());
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    tags
+}
+
+pub fn find_workspace_tags_in_dir(root_path: &str) -> Result<Vec<WorkspaceTagGroup>, String> {
+    let files = list_workspace_files_recursive_sync(root_path, Some(2000))?;
+    let mut map: std::collections::HashMap<String, (String, Vec<WorkspaceSearchHit>)> =
+        std::collections::HashMap::new();
+
+    for file in files {
+        if let Ok(meta) = fs::metadata(&file.path) {
+            if meta.len() > MAX_SCAN_FILE_BYTES {
+                continue;
+            }
+        }
+        let Ok(bytes) = fs::read(&file.path) else {
+            continue;
+        };
+        let (text, _, _) = decode_markdown_bytes(&bytes);
+        let mut in_fence = false;
+        let mut in_frontmatter = false;
+        let mut seen_in_file: HashSet<String> = HashSet::new();
+
+        for (idx, line_str) in text.lines().enumerate() {
+            let trimmed = line_str.trim();
+            if idx == 0 && trimmed == "---" {
+                in_frontmatter = true;
+                continue;
+            }
+            if in_frontmatter {
+                if trimmed == "---" {
+                    in_frontmatter = false;
+                }
+                continue;
+            }
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+
+            for tag in extract_tags_from_line(line_str) {
+                let key = tag.to_lowercase();
+                if !seen_in_file.insert(key.clone()) {
+                    continue;
+                }
+                let snippet: String = trimmed.chars().take(120).collect();
+                let entry = map.entry(key).or_insert_with(|| (tag, Vec::new()));
+                if entry.1.len() < 80 {
+                    entry.1.push(WorkspaceSearchHit {
+                        path: file.path.clone(),
+                        rel_path: file.name.clone(),
+                        line: (idx + 1) as u32,
+                        snippet,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut groups: Vec<WorkspaceTagGroup> = map
+        .into_values()
+        .map(|(tag, hits)| {
+            let count = hits.len();
+            WorkspaceTagGroup { tag, count, hits }
+        })
+        .collect();
+    groups.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.tag.to_lowercase().cmp(&b.tag.to_lowercase()))
+    });
+    groups.truncate(200);
+    Ok(groups)
+}
+
+#[tauri::command]
+pub async fn find_workspace_tags(root_path: String) -> Result<Vec<WorkspaceTagGroup>, String> {
+    tauri::async_runtime::spawn_blocking(move || find_workspace_tags_in_dir(&root_path))
+        .await
+        .map_err(|e| format!("检索工作区标签失败: {e}"))?
+}
+
+fn rewrite_note_links_on_line(
+    line: &str,
+    old_filename_lower: &str,
+    old_stem_lower: &str,
+    old_rel_path_lower: &str,
+    old_rel_stem_lower: &str,
+    new_filename: &str,
+    new_stem: &str,
+    new_rel_stem: &str,
+) -> (String, usize) {
+    let mut count = 0usize;
+
+    // 1. Rewrite [[Wiki]] links
+    let mut after_wiki = String::with_capacity(line.len());
+    let mut pos = 0usize;
+    while let Some(rel_open) = line[pos..].find("[[") {
+        let open = pos + rel_open;
+        let inner_start = open + 2;
+        let Some(rel_close) = line[inner_start..].find("]]") else {
+            break;
+        };
+        let close = inner_start + rel_close;
+        let inner = &line[inner_start..close];
+
+        let (target_and_anchor, alias_suffix) = match inner.find('|') {
+            Some(i) => (&inner[..i], &inner[i..]),
+            None => (inner, ""),
+        };
+        let (raw_target, anchor_suffix) = match target_and_anchor.find('#') {
+            Some(i) => (&target_and_anchor[..i], &target_and_anchor[i..]),
+            None => (target_and_anchor, ""),
+        };
+        let trimmed_target = raw_target.trim();
+        let norm_lower = trimmed_target.replace('\\', "/").to_lowercase();
+        let clean_lower = strip_note_ext(norm_lower.trim_start_matches("./"));
+
+        let replaced_target: Option<String> = if clean_lower == old_stem_lower {
+            Some(new_stem.to_string())
+        } else if clean_lower == old_rel_stem_lower {
+            Some(new_rel_stem.to_string())
+        } else if !clean_lower.is_empty() && old_rel_stem_lower.ends_with(&format!("/{clean_lower}"))
+        {
+            Some(new_rel_stem.to_string())
+        } else {
+            None
+        };
+
+        after_wiki.push_str(&line[pos..inner_start]);
+        if let Some(next_t) = replaced_target {
+            after_wiki.push_str(&next_t);
+            after_wiki.push_str(anchor_suffix);
+            after_wiki.push_str(alias_suffix);
+            count += 1;
+        } else {
+            after_wiki.push_str(inner);
+        }
+        after_wiki.push_str("]]");
+        pos = close + 2;
+    }
+    after_wiki.push_str(&line[pos..]);
+
+    // 2. Rewrite Markdown [text](dest) links
+    let mut final_line = String::with_capacity(after_wiki.len());
+    let mut mpos = 0usize;
+    while let Some(rel_open) = after_wiki[mpos..].find("](") {
+        let open = mpos + rel_open;
+        let dest_start = open + 2;
+        let Some(rel_close) = after_wiki[dest_start..].find(')') else {
+            break;
+        };
+        let close = dest_start + rel_close;
+        let raw_dest = &after_wiki[dest_start..close];
+        let trimmed = raw_dest.trim();
+        let wrapped_angle = trimmed.starts_with('<') && trimmed.ends_with('>');
+        let inner_dest = if wrapped_angle {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        };
+        let (path_part, anchor_suffix) = match inner_dest.find('#') {
+            Some(i) => (&inner_dest[..i], &inner_dest[i..]),
+            None => (inner_dest, ""),
+        };
+        let lower_path = path_part.replace('\\', "/").replace("%20", " ").to_lowercase();
+        let is_remote = lower_path.starts_with("http://")
+            || lower_path.starts_with("https://")
+            || lower_path.starts_with("mailto:");
+
+        let mut next_dest: Option<String> = None;
+        if !is_remote && !lower_path.is_empty() {
+            let trimmed_rel = lower_path.trim_start_matches("./");
+            if trimmed_rel == old_filename_lower
+                || trimmed_rel == old_rel_path_lower
+                || trimmed_rel.ends_with(&format!("/{old_filename_lower}"))
+                || trimmed_rel.ends_with(&format!("/{old_rel_path_lower}"))
+            {
+                let norm_orig = path_part.replace('\\', "/");
+                let replaced_path = match norm_orig.rfind('/') {
+                    Some(slash_idx) => format!("{}{}", &norm_orig[..=slash_idx], new_filename),
+                    None => new_filename.to_string(),
+                };
+                let encoded = if !wrapped_angle && replaced_path.contains(' ') {
+                    format!("<{replaced_path}{anchor_suffix}>")
+                } else if wrapped_angle {
+                    format!("<{replaced_path}{anchor_suffix}>")
+                } else {
+                    format!("{replaced_path}{anchor_suffix}")
+                };
+                next_dest = Some(encoded);
+            }
+        }
+
+        final_line.push_str(&after_wiki[mpos..dest_start]);
+        if let Some(nd) = next_dest {
+            final_line.push_str(&nd);
+            count += 1;
+        } else {
+            final_line.push_str(raw_dest);
+        }
+        final_line.push(')');
+        mpos = close + 1;
+    }
+    final_line.push_str(&after_wiki[mpos..]);
+
+    (final_line, count)
+}
+
+pub fn rewrite_workspace_note_links_in_dir(
+    root_path: &str,
+    old_path: &str,
+    new_path: &str,
+    skip_paths: &[String],
+    watcher: Option<&crate::watcher::FileWatcherManager>,
+) -> Result<WorkspaceReplaceResult, String> {
+    let root_norm = root_path
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase();
+    let old_norm = old_path.replace('\\', "/");
+    let new_norm = new_path.replace('\\', "/");
+    let old_lower = old_norm.to_lowercase();
+    let new_lower = new_norm.to_lowercase();
+
+    let old_filename_lower = old_lower.rsplit('/').next().unwrap_or("").to_string();
+    let new_filename = new_norm.rsplit('/').next().unwrap_or("").to_string();
+    if old_filename_lower.is_empty() || new_filename.is_empty() {
+        return Ok(WorkspaceReplaceResult::default());
+    }
+    let old_stem_lower = strip_note_ext(&old_filename_lower).to_string();
+    let new_stem = strip_note_ext(&new_filename).to_string();
+    let old_rel_path_lower = old_lower
+        .strip_prefix(&format!("{root_norm}/"))
+        .unwrap_or(&old_filename_lower)
+        .to_string();
+    let old_rel_stem_lower = strip_note_ext(&old_rel_path_lower).to_string();
+    let new_rel_path = if new_lower.starts_with(&format!("{root_norm}/")) {
+        new_norm[root_norm.len() + 1..].to_string()
+    } else {
+        new_filename.clone()
+    };
+    let new_rel_stem = strip_note_ext(&new_rel_path).to_string();
+
+    let skip_set: HashSet<String> = skip_paths
+        .iter()
+        .map(|p| p.replace('\\', "/").to_lowercase())
+        .collect();
+
+    let files = list_workspace_files_recursive_sync(root_path, Some(2000))?;
+    let mut result = WorkspaceReplaceResult::default();
+
+    for file in files {
+        let f_lower = file.path.replace('\\', "/").to_lowercase();
+        if f_lower == old_lower || f_lower == new_lower || skip_set.contains(&f_lower) {
+            continue;
+        }
+        if let Ok(meta) = fs::metadata(&file.path) {
+            if meta.len() > MAX_SCAN_FILE_BYTES {
+                continue;
+            }
+        }
+        let Ok(bytes) = fs::read(&file.path) else {
+            continue;
+        };
+        let (text, encoding, line_ending, had_lossy) = decode_markdown_bytes_checked(&bytes);
+        if had_lossy {
+            continue;
+        }
+
+        let mut in_fence = false;
+        let mut file_replacements = 0usize;
+        let mut out_lines: Vec<String> = Vec::new();
+        for line_str in text.split('\n') {
+            let trimmed = line_str.trim();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                out_lines.push(line_str.to_string());
+                continue;
+            }
+            if in_fence {
+                out_lines.push(line_str.to_string());
+                continue;
+            }
+            let (rewritten, n) = rewrite_note_links_on_line(
+                line_str,
+                &old_filename_lower,
+                &old_stem_lower,
+                &old_rel_path_lower,
+                &old_rel_stem_lower,
+                &new_filename,
+                &new_stem,
+                &new_rel_stem,
+            );
+            file_replacements += n;
+            out_lines.push(rewritten);
+        }
+
+        if file_replacements == 0 {
+            continue;
+        }
+        let updated = out_lines.join("\n");
+        let Ok(encoded) = encode_markdown_text_checked(&updated, &encoding, &line_ending) else {
+            continue;
+        };
+        let target = PathBuf::from(&file.path);
+        if let Some(w) = watcher {
+            w.suppress_briefly(&target);
+        }
+        if write_atomic(&target, &encoded).is_ok() {
+            result.files_modified += 1;
+            result.replacements += file_replacements;
+            result.modified_paths.push(file.path);
+        }
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn rewrite_workspace_note_links(
+    root_path: String,
+    old_path: String,
+    new_path: String,
+    skip_paths: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<WorkspaceReplaceResult, String> {
+    let watcher_clone = state
+        .watcher
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        rewrite_workspace_note_links_in_dir(
+            &root_path,
+            &old_path,
+            &new_path,
+            &skip_paths,
+            watcher_clone.as_ref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("更新工作区引用链接失败: {e}"))?
+}
+
 pub fn sanitize_image_filename(name: &str) -> String {
     let base = Path::new(name)
         .file_name()
@@ -1716,6 +2119,48 @@ mod tests {
         )
         .unwrap();
         assert_eq!(res.files, vec!["unused.png"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_workspace_tags_and_rewrites_renamed_note_links() {
+        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("litemark_v120_{unique}"));
+        fs::create_dir_all(dir.join("docs")).unwrap();
+
+        let old_note = dir.join("docs").join("spec.md");
+        let new_note = dir.join("docs").join("design.md");
+        fs::write(&new_note, "# Heading\nBody #架构 #project/v1 color #ff00aa\n```\n#ignored_code\n```\n").unwrap();
+        let index_md = dir.join("index.md");
+        fs::write(
+            &index_md,
+            "# Index\nTag #架构 link [[spec|Spec Doc]] and [read](docs/spec.md#intro)\n```\n[[spec]]\n```\n",
+        )
+        .unwrap();
+
+        let tags = find_workspace_tags_in_dir(&dir.to_string_lossy()).unwrap();
+        let tag_names: Vec<&str> = tags.iter().map(|g| g.tag.as_str()).collect();
+        assert!(tag_names.contains(&"架构"));
+        assert!(tag_names.contains(&"project/v1"));
+        assert!(!tag_names.contains(&"ff00aa"));
+        assert!(!tag_names.contains(&"ignored_code"));
+        assert_eq!(tags.iter().find(|g| g.tag == "架构").unwrap().count, 2);
+
+        let rw = rewrite_workspace_note_links_in_dir(
+            &dir.to_string_lossy(),
+            &old_note.to_string_lossy(),
+            &new_note.to_string_lossy(),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(rw.files_modified, 1);
+        assert_eq!(rw.replacements, 2);
+        let updated = fs::read_to_string(&index_md).unwrap();
+        assert!(updated.contains("[[design|Spec Doc]]"));
+        assert!(updated.contains("[read](docs/design.md#intro)"));
+        assert!(updated.contains("```\n[[spec]]\n```"));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -249,3 +249,170 @@ export function formatWikiCompletion(
 
   return stem;
 }
+
+/**
+ * Rewrite `[[Wiki]]` and Markdown `[text](dest)` links pointing to `oldPath` so they point to `newPath`.
+ * Skips fenced code blocks so code examples remain untouched.
+ */
+export function rewriteNoteLinksInText(
+  content: string,
+  oldPath: string,
+  newPath: string,
+  workspaceRoot: string | null
+): { nextText: string; count: number } {
+  const normRoot = workspaceRoot ? normalizePath(workspaceRoot).replace(/\/+$/, "").toLowerCase() : "";
+  const oldNorm = normalizePath(oldPath);
+  const newNorm = normalizePath(newPath);
+  const oldLower = oldNorm.toLowerCase();
+  const newLower = newNorm.toLowerCase();
+
+  const oldFilenameLower = basenameOf(oldLower);
+  const newFilename = basenameOf(newNorm);
+  if (!oldFilenameLower || !newFilename) return { nextText: content, count: 0 };
+
+  const oldStemLower = stripNoteExtension(oldFilenameLower);
+  const newStem = stripNoteExtension(newFilename);
+  const oldRelPathLower =
+    normRoot && oldLower.startsWith(`${normRoot}/`)
+      ? oldLower.slice(normRoot.length + 1)
+      : oldFilenameLower;
+  const oldRelStemLower = stripNoteExtension(oldRelPathLower);
+  const newRelPath =
+    normRoot && newLower.startsWith(`${normRoot}/`)
+      ? newNorm.slice(normRoot.length + 1)
+      : newFilename;
+  const newRelStem = stripNoteExtension(newRelPath);
+
+  let count = 0;
+  let inFence = false;
+  const outLines = content.split("\n").map((line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      inFence = !inFence;
+      return line;
+    }
+    if (inFence) return line;
+
+    // 1. [[Wiki]] links
+    let updated = line.replace(/\[\[([^\]]+)\]\]/g, (full, inner: string) => {
+      const pipeIdx = inner.indexOf("|");
+      const targetAndAnchor = pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner;
+      const aliasSuffix = pipeIdx >= 0 ? inner.slice(pipeIdx) : "";
+      const hashIdx = targetAndAnchor.indexOf("#");
+      const rawTarget = hashIdx >= 0 ? targetAndAnchor.slice(0, hashIdx) : targetAndAnchor;
+      const anchorSuffix = hashIdx >= 0 ? targetAndAnchor.slice(hashIdx) : "";
+
+      const cleanLower = stripNoteExtension(
+        normalizePath(rawTarget.trim()).replace(/^\.\//, "").toLowerCase()
+      );
+      if (!cleanLower) return full;
+      let nextTarget: string | null = null;
+      if (cleanLower === oldStemLower) {
+        nextTarget = newStem;
+      } else if (
+        cleanLower === oldRelStemLower ||
+        oldRelStemLower.endsWith(`/${cleanLower}`)
+      ) {
+        nextTarget = newRelStem;
+      }
+      if (!nextTarget) return full;
+      count++;
+      return `[[${nextTarget}${anchorSuffix}${aliasSuffix}]]`;
+    });
+
+    // 2. Markdown [text](dest) links
+    updated = updated.replace(/\]\(([^)]+)\)/g, (full, rawDest: string) => {
+      const trimmedDest = rawDest.trim();
+      const wrappedAngle = trimmedDest.startsWith("<") && trimmedDest.endsWith(">");
+      const innerDest = wrappedAngle ? trimmedDest.slice(1, -1) : trimmedDest;
+      const hashIdx = innerDest.indexOf("#");
+      const pathPart = hashIdx >= 0 ? innerDest.slice(0, hashIdx) : innerDest;
+      const anchorSuffix = hashIdx >= 0 ? innerDest.slice(hashIdx) : "";
+
+      const lowerPath = pathPart.replace(/\\/g, "/").replace(/%20/g, " ").toLowerCase();
+      if (
+        !lowerPath ||
+        lowerPath.startsWith("http://") ||
+        lowerPath.startsWith("https://") ||
+        lowerPath.startsWith("mailto:")
+      ) {
+        return full;
+      }
+      const trimmedRel = lowerPath.replace(/^\.\//, "");
+      if (
+        trimmedRel !== oldFilenameLower &&
+        trimmedRel !== oldRelPathLower &&
+        !trimmedRel.endsWith(`/${oldFilenameLower}`) &&
+        !trimmedRel.endsWith(`/${oldRelPathLower}`)
+      ) {
+        return full;
+      }
+      const normOrig = pathPart.replace(/\\/g, "/");
+      const slashIdx = normOrig.lastIndexOf("/");
+      const replacedPath = slashIdx >= 0 ? `${normOrig.slice(0, slashIdx + 1)}${newFilename}` : newFilename;
+      const encoded =
+        wrappedAngle || replacedPath.includes(" ")
+          ? `<${replacedPath}${anchorSuffix}>`
+          : `${replacedPath}${anchorSuffix}`;
+      count++;
+      return `](${encoded})`;
+    });
+
+    return updated;
+  });
+
+  return { nextText: outLines.join("\n"), count };
+}
+
+export interface ExtractedTagHit {
+  tag: string;
+  line: number;
+  snippet: string;
+}
+
+/**
+ * Extract `#tag` markers from Markdown text (skipping frontmatter, code blocks, inline code,
+ * Markdown headings `# `, URL anchors, and hex colors like `#ff00aa`).
+ */
+export function extractTagsFromMarkdown(content: string): ExtractedTagHit[] {
+  const hits: ExtractedTagHit[] = [];
+  const seen = new Set<string>();
+  const lines = content.split(/\r?\n/);
+  let inFrontmatter = false;
+  let inFence = false;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    const trimmed = line.trim();
+    if (idx === 0 && trimmed === "---") {
+      inFrontmatter = true;
+      continue;
+    }
+    if (inFrontmatter) {
+      if (trimmed === "---") inFrontmatter = false;
+      continue;
+    }
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+
+    // Strip inline code spans before scanning for #tags
+    const noCode = line.replace(/`[^`]*`/g, " ");
+    const tagRe = /(^|[\s([（【,，、;；])#([^\s#`()[\]{}<>,，。、;；:：!?！？"'\\]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = tagRe.exec(noCode)) !== null) {
+      const raw = m[2].replace(/[/-]+$/, "");
+      if (!raw) continue;
+      if (!/[\p{L}]/u.test(raw)) continue;
+      if (/^[0-9a-f]{3}$|^[0-9a-f]{4}$|^[0-9a-f]{6}$|^[0-9a-f]{8}$/i.test(raw)) continue;
+      const key = raw.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      hits.push({ tag: raw, line: idx + 1, snippet: trimmed.slice(0, 120) });
+    }
+  }
+
+  return hits;
+}

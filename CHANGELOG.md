@@ -2,6 +2,16 @@
 
 All notable changes to **LiteMark** are documented in this file.
 
+## [1.2.0] - 2026-12-31
+
+### Added
+- **Auto-Update Links on Note Rename**: Renaming a `.md` note in the workspace automatically detects backlinks and prompts to update `[[Wiki]]` and Markdown relative links across both open tabs (preserving Undo) and closed files (preserving encoding/EOL atomically).
+- **Workspace `#Tag` Collapsible Index**: Added a collapsible `#tags` panel at the bottom of the Outline sidebar, aggregating workspace tags (skipping frontmatter, code blocks, headings, and hex colors) with one-click jump to matching notes.
+- **Image Context Menu (Preview & WYSIWYG)**: Right-clicking a local image now offers Reveal in Explorer, Copy Image Path, and Move to Recycle Bin (restricted safely to the active document folder, workspace, or temp assets directory).
+
+### Refactored
+- **Extracted `TabBarController`**: Moved titlebar tab rendering (pinned non-scrolling container + scrollable unpinned strip), partitioned drag-reorder, inline rename, and tab context menus out of `src/main.ts` into `src/ui/tabBarController.ts`.
+
 ## [1.1.0] - 2026-12-31
 
 ### Added

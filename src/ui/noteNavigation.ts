@@ -4,9 +4,11 @@ import { confirm, message } from "@tauri-apps/plugin-dialog";
 import { EditorManager } from "../editor/editorManager";
 import {
   buildNewNotePath,
+  extractTagsFromMarkdown,
   formatWikiCompletion,
   parseWikiLinkInner,
   resolveWorkspaceNoteTarget,
+  rewriteNoteLinksInText,
   splitLinkTargetAndAnchor,
 } from "../editor/noteLinks";
 import { t } from "../i18n";
@@ -121,6 +123,13 @@ export interface NoteNavigationDeps {
 }
 
 const BACKLINKS_COLLAPSED_KEY = "litemark:backlinksCollapsed";
+const TAGS_COLLAPSED_KEY = "litemark:tagsCollapsed";
+
+export interface WorkspaceTagGroup {
+  tag: string;
+  count: number;
+  hits: BacklinkHit[];
+}
 
 export class NoteNavigationController {
   public readonly history = new NavigationHistory(50);
@@ -133,14 +142,27 @@ export class NoteNavigationController {
   private backlinksTimer: number | null = null;
   private backlinksToken = 0;
 
+  private tagsCollapsed = localStorage.getItem(TAGS_COLLAPSED_KEY) === "1";
+  private tagsTimer: number | null = null;
+  private tagsToken = 0;
+  private expandedTag: string | null = null;
+  private lastTagGroups: WorkspaceTagGroup[] = [];
+
   private elSection = document.getElementById("backlinks-section");
   private elToggleBtn = document.getElementById("btn-backlinks-toggle") as HTMLButtonElement | null;
   private elChevron = document.getElementById("backlinks-chevron");
   private elCount = document.getElementById("backlinks-count");
   private elList = document.getElementById("backlinks-list");
 
+  private elTagsSection = document.getElementById("tags-section");
+  private elTagsToggleBtn = document.getElementById("btn-tags-toggle") as HTMLButtonElement | null;
+  private elTagsChevron = document.getElementById("tags-chevron");
+  private elTagsCount = document.getElementById("tags-count");
+  private elTagsList = document.getElementById("tags-list");
+
   constructor(private deps: NoteNavigationDeps) {
     this.applyBacklinksCollapseState();
+    this.applyTagsCollapseState();
   }
 
   public bindEvents(): void {
@@ -150,6 +172,14 @@ export class NoteNavigationController {
       this.applyBacklinksCollapseState();
       if (!this.backlinksCollapsed) {
         this.scheduleBacklinksRefresh(true);
+      }
+    });
+    this.elTagsToggleBtn?.addEventListener("click", () => {
+      this.tagsCollapsed = !this.tagsCollapsed;
+      localStorage.setItem(TAGS_COLLAPSED_KEY, this.tagsCollapsed ? "1" : "0");
+      this.applyTagsCollapseState();
+      if (!this.tagsCollapsed) {
+        this.scheduleTagsRefresh(true);
       }
     });
 
@@ -641,6 +671,293 @@ export class NoteNavigationController {
       });
 
       this.elList.appendChild(btn);
+    }
+  }
+
+  private applyTagsCollapseState(): void {
+    if (this.elTagsList) {
+      this.elTagsList.classList.toggle("hidden", this.tagsCollapsed);
+    }
+    if (this.elTagsChevron) {
+      this.elTagsChevron.textContent = this.tagsCollapsed ? "▸" : "▾";
+    }
+    this.elTagsToggleBtn?.setAttribute("aria-expanded", String(!this.tagsCollapsed));
+  }
+
+  public scheduleTagsRefresh(immediate = false): void {
+    if (!this.elTagsSection || !this.elTagsList || !this.elTagsCount) return;
+    if (this.tagsTimer !== null) {
+      window.clearTimeout(this.tagsTimer);
+      this.tagsTimer = null;
+    }
+
+    const wsDir = this.deps.getWorkspaceDir();
+    if (!this.deps.isTocVisible() && !immediate) return;
+
+    const token = ++this.tagsToken;
+    this.tagsTimer = window.setTimeout(() => {
+      this.tagsTimer = null;
+      const run = async () => {
+        const merged = new Map<string, { tag: string; hits: BacklinkHit[] }>();
+        const openPathKeys = new Set<string>();
+        const normWsPrefix = wsDir ? `${normalizePathKey(wsDir).replace(/\/+$/, "")}/` : "";
+
+        // 1. Live tags from all open tabs (works even for unsaved edits or without a workspace folder)
+        for (const tab of this.deps.store.tabs) {
+          if (tab.filePath) {
+            openPathKeys.add(normalizePathKey(tab.filePath));
+          }
+          const text = this.deps.getTabText(tab);
+          const tabTags = extractTagsFromMarkdown(text);
+          const relPath =
+            tab.filePath && normWsPrefix && normalizePathKey(tab.filePath).startsWith(normWsPrefix)
+              ? tab.filePath.replace(/\\/g, "/").slice(normWsPrefix.length)
+              : tab.title;
+          const hitPath = tab.filePath ?? `tab:${tab.id}`;
+          for (const item of tabTags) {
+            const key = item.tag.toLowerCase();
+            let entry = merged.get(key);
+            if (!entry) {
+              entry = { tag: item.tag, hits: [] };
+              merged.set(key, entry);
+            }
+            entry.hits.push({
+              path: hitPath,
+              relPath,
+              line: item.line,
+              snippet: item.snippet,
+            });
+          }
+        }
+
+        // 2. Merge closed workspace disk files when a workspace is open
+        if (wsDir) {
+          try {
+            const diskGroups = await invoke<WorkspaceTagGroup[]>("find_workspace_tags", {
+              rootPath: wsDir,
+            });
+            for (const g of diskGroups) {
+              const key = g.tag.toLowerCase();
+              for (const hit of g.hits) {
+                if (openPathKeys.has(normalizePathKey(hit.path))) continue;
+                let entry = merged.get(key);
+                if (!entry) {
+                  entry = { tag: g.tag, hits: [] };
+                  merged.set(key, entry);
+                }
+                if (entry.hits.length < 80) {
+                  entry.hits.push(hit);
+                }
+              }
+            }
+          } catch {
+            // Keep open-tab tags if disk scan fails
+          }
+        }
+
+        if (token !== this.tagsToken) return;
+        const groups: WorkspaceTagGroup[] = Array.from(merged.values())
+          .map((e) => ({ tag: e.tag, count: e.hits.length, hits: e.hits }))
+          .sort((a, b) => b.count - a.count || a.tag.toLowerCase().localeCompare(b.tag.toLowerCase()))
+          .slice(0, 200);
+        this.lastTagGroups = groups;
+        this.renderTags(groups);
+      };
+      void run();
+    }, immediate ? 0 : 220);
+  }
+
+  private renderTags(groups: WorkspaceTagGroup[]): void {
+    if (!this.elTagsList || !this.elTagsCount) return;
+    this.elTagsCount.textContent = String(groups.length);
+    this.elTagsList.innerHTML = "";
+    if (groups.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "backlinks-empty";
+      empty.textContent = t("toc.tagsEmpty");
+      this.elTagsList.appendChild(empty);
+      return;
+    }
+
+    const chipsWrap = document.createElement("div");
+    chipsWrap.className = "tags-chips-wrap";
+    for (const g of groups) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `tag-chip${this.expandedTag === g.tag ? " active" : ""}`;
+      chip.textContent = `#${g.tag} (${g.count})`;
+      chip.addEventListener("click", () => {
+        this.expandedTag = this.expandedTag === g.tag ? null : g.tag;
+        this.renderTags(this.lastTagGroups);
+      });
+      chipsWrap.appendChild(chip);
+    }
+    this.elTagsList.appendChild(chipsWrap);
+
+    if (this.expandedTag) {
+      const selected = groups.find((g) => g.tag === this.expandedTag);
+      if (selected && selected.hits.length > 0) {
+        const hitsBox = document.createElement("div");
+        hitsBox.className = "tag-hits-list";
+        for (const hit of selected.hits) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "backlinks-item";
+          const pathSpan = document.createElement("span");
+          pathSpan.className = "backlinks-item-path";
+          pathSpan.textContent = `${hit.relPath}:${hit.line}`;
+          btn.appendChild(pathSpan);
+          if (hit.snippet) {
+            const snip = document.createElement("span");
+            snip.className = "backlinks-item-snippet";
+            snip.textContent = hit.snippet;
+            btn.appendChild(snip);
+          }
+          btn.addEventListener("click", () => {
+            this.recordCurrentPosition();
+            if (hit.path.startsWith("tab:")) {
+              this.deps.activateTab(hit.path.slice(4));
+              this.deps.getEditor().jumpToLine(hit.line);
+              this.recordCurrentPosition();
+            } else {
+              void this.deps.openFilePath(hit.path, { line: hit.line }).then(() => {
+                this.recordCurrentPosition();
+              });
+            }
+          });
+          hitsBox.appendChild(btn);
+        }
+        this.elTagsList.appendChild(hitsBox);
+      }
+    }
+  }
+
+  public async promptAndRewriteRenamedNoteLinks(oldPath: string, newPath: string): Promise<void> {
+    if (!/\.(md|markdown|mdown)$/i.test(oldPath)) return;
+    const wsDir = this.deps.getWorkspaceDir();
+    const normWs = wsDir ? `${normalizePathKey(wsDir).replace(/\/+$/, "")}/` : "";
+    const inWorkspace = Boolean(wsDir && normalizePathKey(oldPath).startsWith(normWs));
+    const normOld = normalizePathKey(oldPath);
+    const normNew = normalizePathKey(newPath);
+
+    // 1. Check all open tabs in memory (catches unsaved edits and works even without a workspace folder)
+    const openCandidates: Array<{ tab: TabDoc; curText: string; nextText: string; count: number }> = [];
+    const openPathKeys = new Set<string>();
+    for (const tab of this.deps.store.tabs) {
+      if (tab.filePath) openPathKeys.add(normalizePathKey(tab.filePath));
+      if (tab.readOnly) continue;
+      if (tab.filePath) {
+        const key = normalizePathKey(tab.filePath);
+        if (key === normOld || key === normNew) continue;
+      }
+      const curText = this.deps.getTabText(tab);
+      const { nextText, count } = rewriteNoteLinksInText(curText, oldPath, newPath, wsDir);
+      if (count > 0 && nextText !== curText) {
+        openCandidates.push({ tab, curText, nextText, count });
+      }
+    }
+
+    // 2. Check closed workspace files on disk when inside an open workspace
+    let diskHits: BacklinkHit[] = [];
+    if (inWorkspace && wsDir) {
+      try {
+        const rawHits = await invoke<BacklinkHit[]>("find_workspace_backlinks", {
+          rootPath: wsDir,
+          targetPath: oldPath,
+        });
+        diskHits = rawHits.filter((h) => {
+          const k = normalizePathKey(h.path);
+          return k !== normOld && k !== normNew && !openPathKeys.has(k);
+        });
+      } catch {
+        diskHits = [];
+      }
+    }
+
+    const totalCount =
+      openCandidates.reduce((acc, c) => acc + c.count, 0) + diskHits.length;
+    const uniqueFiles = new Set<string>([
+      ...openCandidates.map((c) => (c.tab.filePath ? normalizePathKey(c.tab.filePath) : `tab:${c.tab.id}`)),
+      ...diskHits.map((h) => normalizePathKey(h.path)),
+    ]).size;
+
+    if (totalCount === 0) return;
+
+    const oldName = extractFileName(oldPath);
+    const newName = extractFileName(newPath);
+    const confirmed = await confirm(
+      t("rename.updateLinksConfirm", {
+        count: totalCount,
+        files: uniqueFiles,
+        oldName,
+        newName,
+      }),
+      { title: "LiteMark", kind: "info" }
+    );
+    if (!confirmed) return;
+
+    this.deps.flushActiveTableCell?.();
+    const skipPaths = Array.from(openPathKeys);
+    let filesModified = 0;
+    let replacements = 0;
+    let anyDirtyChanged = false;
+    const mountedTabId = this.deps.getMountedTabId();
+    const compareInfo = this.deps.getCompareEditor?.();
+
+    for (const item of openCandidates) {
+      const { tab, curText, nextText, count } = item;
+      filesModified += 1;
+      replacements += count;
+      if (tab.id === mountedTabId) {
+        this.deps.getEditor().view.dispatch({
+          changes: { from: 0, to: curText.length, insert: nextText },
+          userEvent: "input",
+        });
+      } else if (compareInfo && tab.id === compareInfo.mountedTabId) {
+        compareInfo.editor.view.dispatch({
+          changes: { from: 0, to: curText.length, insert: nextText },
+          userEvent: "input",
+        });
+      } else {
+        const nextState = tab.editorState.update({
+          changes: { from: 0, to: curText.length, insert: nextText },
+        }).state;
+        tab.editorState = nextState;
+        tab.isDirty = nextState.doc.toString() !== tab.savedContent;
+        this.deps.scheduleDraftSave(tab);
+        anyDirtyChanged = true;
+      }
+    }
+
+    if (anyDirtyChanged) {
+      this.deps.onTabsDirtyChanged();
+    }
+
+    if (inWorkspace && wsDir && diskHits.length > 0) {
+      try {
+        const diskRes = await invoke<{
+          filesModified: number;
+          replacements: number;
+        }>("rewrite_workspace_note_links", {
+          rootPath: wsDir,
+          oldPath,
+          newPath,
+          skipPaths,
+        });
+        filesModified += diskRes.filesModified;
+        replacements += diskRes.replacements;
+      } catch (err) {
+        await message(String(err), { title: "LiteMark", kind: "error" });
+      }
+    }
+
+    if (replacements > 0) {
+      await message(t("rename.updateLinksDone", { files: filesModified, count: replacements }), {
+        title: "LiteMark",
+        kind: "info",
+      });
+      this.scheduleBacklinksRefresh(true);
+      this.scheduleTagsRefresh(true);
     }
   }
 }

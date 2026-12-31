@@ -2713,6 +2713,52 @@ html[data-theme="dark"] .cm-diff-line-mod {
   padding: 4px 0 2px;
 }
 
+/* v1.2.0 Workspace Tags Section */
+.tags-chips-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 6px 6px;
+}
+
+.tag-chip {
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.tag-chip:hover,
+.tag-chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.tag-hits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border-light);
+}
+
+/* WYSIWYG inline #tag pill (matches Preview .lm-inline-tag) */
+.cm-lp-tag {
+  padding: 1px 7px;
+  margin: 0 1px;
+  border-radius: 999px;
+  font-size: 0.9em;
+  font-weight: 500;
+  color: var(--accent) !important;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
 .cm-lp-img-def {
   display: inline-block;
   font-size: 11px;

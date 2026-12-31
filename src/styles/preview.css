@@ -261,6 +261,21 @@ html[data-theme="dark"] .markdown-alert-caution .markdown-alert-title {
   cursor: pointer;
 }
 
+/* Inline #tag pills */
+.lm-inline-tag {
+  display: inline-block;
+  padding: 0 7px;
+  margin: 0 1px;
+  border-radius: 999px;
+  font-size: 0.88em;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--accent, #0969da);
+  background: color-mix(in srgb, var(--accent, #0969da) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #0969da) 26%, transparent);
+  vertical-align: baseline;
+}
+
 /* Footnote highlight flash on jump */
 .lm-anchor-flash {
   outline: 2px solid var(--accent);

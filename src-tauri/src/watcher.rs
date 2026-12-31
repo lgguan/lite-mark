@@ -26,6 +26,7 @@ struct WatcherInner {
     last_ws_emit: HashMap<PathBuf, Instant>,
 }
 
+#[derive(Clone)]
 pub struct FileWatcherManager {
     inner: Arc<Mutex<WatcherInner>>,
 }

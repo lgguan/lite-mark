@@ -269,6 +269,36 @@ function wikiLinkPlugin(md: MarkdownIt): void {
   });
 }
 
+function inlineTagPlugin(md: MarkdownIt): void {
+  md.inline.ruler.after("wiki_link", "lm_inline_tag", (state, silent) => {
+    const start = state.pos;
+    if (state.src.charCodeAt(start) !== 0x23) return false; // '#'
+    if (start > 0) {
+      const prev = state.src[start - 1];
+      if (!/[\s([（【,，、;；]/.test(prev)) return false;
+    }
+
+    const rest = state.src.slice(start + 1);
+    const m = rest.match(/^([^\s#`()[\]{}<>,，。、;；:：!?！？"'\\]+)/);
+    if (!m) return false;
+    const raw = m[1].replace(/[/-]+$/, "");
+    if (!raw) return false;
+    if (!/[\p{L}]/u.test(raw)) return false;
+    if (/^[0-9a-f]{3}$|^[0-9a-f]{4}$|^[0-9a-f]{6}$|^[0-9a-f]{8}$/i.test(raw)) return false;
+
+    if (!silent) {
+      const open = state.push("lm_inline_tag_open", "span", 1);
+      open.attrSet("class", "lm-inline-tag");
+      const text = state.push("text", "", 0);
+      text.content = `#${raw}`;
+      state.push("lm_inline_tag_close", "span", -1);
+    }
+
+    state.pos = start + 1 + raw.length;
+    return true;
+  });
+}
+
 function lineMappingPlugin(md: MarkdownIt): void {
   md.core.ruler.push("inject_line_numbers", (state) => {
     const offset = typeof state.env?.lineOffset === "number" ? state.env.lineOffset : 0;
@@ -318,6 +348,7 @@ function createMarkdownIt(): MarkdownIt {
   });
   md.use(githubAlertsPlugin);
   md.use(wikiLinkPlugin);
+  md.use(inlineTagPlugin);
   md.use(lineMappingPlugin);
   md.use(tocPlugin);
 

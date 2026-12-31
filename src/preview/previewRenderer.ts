@@ -210,11 +210,56 @@ export function resolveMarkdownImageSrc(raw: string, docPath: string | null): st
   return unwrapped;
 }
 
+export function resolveLocalImageFsPath(raw: string, docPath: string | null): string | null {
+  if (!raw) return null;
+  const unwrapped = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
+  if (!unwrapped) return null;
+
+  // Handle already-converted Tauri asset URLs (e.g. https://asset.localhost/C%3A%2F... or asset://localhost/...)
+  const assetMatch = unwrapped.match(/^(?:https?:\/\/asset\.localhost\/|asset:\/\/localhost\/)(.+)$/i);
+  if (assetMatch) {
+    try {
+      const decodedAsset = decodeURIComponent(assetMatch[1].split(/[?#]/)[0]);
+      if (/^[a-zA-Z]:[\\/]/.test(decodedAsset)) {
+        return decodedAsset.replace(/\//g, "\\");
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  if (isRemoteOrDataUrl(unwrapped)) return null;
+  let decoded = unwrapped;
+  try {
+    decoded = decodeURIComponent(unwrapped.split(/[?#]/)[0]);
+  } catch {
+    decoded = unwrapped.split(/[?#]/)[0];
+  }
+
+  if (/^file:/i.test(decoded)) {
+    const normalizedFileUrl = decoded.replace(/\\/g, "/");
+    const fileUrlMatch = normalizedFileUrl.match(/^file:\/\/(?:localhost)?\/([a-zA-Z]:\/.*)$/i);
+    return fileUrlMatch ? fileUrlMatch[1].replace(/\//g, "\\") : null;
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(decoded)) {
+    return decoded.replace(/\//g, "\\");
+  }
+  const docDir = resolveDocDir(docPath);
+  if (docDir) {
+    return resolveRelativeFsPath(docDir, decoded).replace(/\//g, "\\");
+  }
+  return null;
+}
+
 export function rewriteDomImageSources(container: HTMLElement, docPath: string | null): void {
   const imgs = container.querySelectorAll("img");
   imgs.forEach((img) => {
     const raw = img.getAttribute("src");
     if (!raw) return;
+    if (!img.dataset.rawSrc) {
+      img.dataset.rawSrc = raw;
+    }
     const resolved = resolveMarkdownImageSrc(raw, docPath);
     if (resolved !== raw) {
       img.setAttribute("src", resolved);

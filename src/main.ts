@@ -41,6 +41,7 @@ import {
   PreviewRenderer,
   formatMarkdownImageSnippet,
   getThemeStylesCss,
+  resolveLocalImageFsPath,
 } from "./preview/previewRenderer";
 import { ScrollSynchronizer } from "./preview/scrollSync";
 import {
@@ -72,12 +73,10 @@ import { CompareController } from "./ui/compareManager";
 import { ExportModalsController } from "./ui/exportModals";
 import { NoteNavigationController } from "./ui/noteNavigation";
 import { SettingsModalController } from "./ui/settingsModal";
+import { TabBarController } from "./ui/tabBarController";
 import { TocOutlineController } from "./ui/tocOutlineController";
 import { APP_VERSION, checkForGitHubUpdate, computeDocStats } from "./ui/updateChecker";
 import { WorkspaceEntry, WorkspaceSidebarController } from "./ui/workspaceSidebar";
-
-const TAB_PIN_ICON_SVG =
-  '<svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a6 6 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182c-.195.195-1.219.902-1.414.707s.512-1.22.707-1.414l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a6 6 0 0 1 1.013.16l3.134-3.133a3 3 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146z"/></svg>';
 
 interface ImageCleanupResult {
   targetDir: string;
@@ -119,7 +118,6 @@ const SUN_ICON_SVG = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none
 const MOON_ICON_SVG = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 9.6A5.5 5.5 0 0 1 6.4 2.8a5.5 5.5 0 1 0 6.8 6.8Z"/></svg>`;
 const MAX_ICON_SVG = `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="0.8"/></svg>`;
 const RESTORE_ICON_SVG = `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true"><path d="M4 3.5V2h6v6H8.5M2 4h6v6H2z"/></svg>`;
-const TAB_CLOSE_ICON_SVG = `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>`;
 
 class LiteMarkApp {
   private settings: UserSettings = loadUserSettings();
@@ -129,7 +127,6 @@ class LiteMarkApp {
   private isSwappingTab = false;
   private isClosing = false;
   private renamingTabId: string | null = null;
-  private suppressNextTabClick = false;
 
   private editor!: EditorManager;
   private preview!: PreviewRenderer;
@@ -158,6 +155,7 @@ class LiteMarkApp {
 
   private contextMenu = new ContextMenuController();
   private ws!: WorkspaceSidebarController;
+  private tabBar!: TabBarController;
 
   private themeMdStyleEl!: HTMLStyleElement;
   private themeHljsStyleEl!: HTMLStyleElement;
@@ -173,7 +171,6 @@ class LiteMarkApp {
   private zoomToastHovered = false;
   private elZoomToast = document.getElementById("zoom-toast")!;
 
-  private elPinnedTabsContainer = document.getElementById("pinned-tabs-container")!;
   private elTabsContainer = document.getElementById("tabs-container")!;
   private elDragSpacer = document.getElementById("titlebar-drag-spacer")!;
   private elWorkspace = document.getElementById("workspace")!;
@@ -267,6 +264,7 @@ class LiteMarkApp {
           this.updateWindowTitle();
         }
         this.scheduleStatsUpdate();
+        this.nav?.scheduleTagsRefresh(false);
         this.schedulePreviewRender();
         this.scheduleDraftSave(tab);
         this.scheduleAutoSave(tab);
@@ -596,6 +594,29 @@ class LiteMarkApp {
       flushActiveTableCell: () => flushActiveTableCell(this.editor.view),
     });
 
+    this.tabBar = new TabBarController({
+      store: this.store,
+      contextMenu: this.contextMenu,
+      getCloseShortcut: () => this.settings.shortcuts["file:close"] ?? "Ctrl+W",
+      getRenamingTabId: () => this.renamingTabId,
+      clearRenamingTabId: () => {
+        this.renamingTabId = null;
+      },
+      getWorkspaceDir: () => this.ws.dir,
+      getRelativePath: (path) => this.ws.getRelativePath(path),
+      onActivateTab: (tabId) => this.activateTab(tabId),
+      onCloseTab: (tabId) => this.closeTab(tabId),
+      onCloseMultipleTabs: (tabIds) => this.closeMultipleTabs(tabIds),
+      onStartRename: (tabId) => this.startTabRename(tabId),
+      onCommitRename: (tabId, nextTitle) => this.commitTabRename(tabId, nextTitle),
+      onRevealInExplorer: (path) => this.revealInExplorer(path),
+      onTrashPath: (path) => this.trashPathAndCloseTabs(path, false),
+      onTabsChanged: () => {
+        if (this.compare.active) this.compare.populateSelects();
+        this.persistSession();
+      },
+    });
+
     this.applySettingsToRuntime();
     this.ws.applyVisibility();
     if (this.ws.open && this.ws.dir) {
@@ -611,6 +632,7 @@ class LiteMarkApp {
     await this.bindTauriListeners();
     await this.restoreSessionAndLaunchArgs();
     await this.updateMaximizeButtonIcon();
+    this.nav?.scheduleTagsRefresh(true);
     void this.loadCustomCss();
     if (this.settings.checkUpdatesOnStartup) {
       window.setTimeout(() => void this.checkForUpdates(true), 3000);
@@ -825,6 +847,7 @@ class LiteMarkApp {
     this.elBtnTocToggle.classList.toggle("active", this.settings.showTocOutline);
     if (canShow) {
       this.nav?.scheduleBacklinksRefresh(false);
+      this.nav?.scheduleTagsRefresh(false);
     }
   }
 
@@ -1208,6 +1231,7 @@ class LiteMarkApp {
       if (this.compare.active) this.compare.populateSelects();
       this.ws.refreshForPath(targetPath);
       this.nav?.scheduleBacklinksRefresh(false);
+      this.nav?.scheduleTagsRefresh(false);
       this.persistSession();
       if (
         (this.customCssPath && normalizePathKey(this.customCssPath) === targetNorm) ||
@@ -1406,6 +1430,7 @@ class LiteMarkApp {
       this.ws.refreshForPath(actualPath);
       void this.nav.refreshWorkspaceFileIndex(true);
       this.persistSession();
+      void this.nav.promptAndRewriteRenamedNoteLinks(oldPath, actualPath);
       return actualPath;
     } catch (err) {
       this.renderTabBar();
@@ -1561,84 +1586,67 @@ class LiteMarkApp {
     }
   }
 
-  private openTabContextMenu(e: MouseEvent, tab: TabDoc): void {
-    e.preventDefault();
-    e.stopPropagation();
-    const idx = this.store.tabs.findIndex((item) => item.id === tab.id);
-    const otherIds = this.store.tabs
-      .filter((item) => item.id !== tab.id && !item.pinned)
-      .map((item) => item.id);
-    const rightIds =
-      idx >= 0
-        ? this.store.tabs
-            .slice(idx + 1)
-            .filter((item) => !item.pinned)
-            .map((item) => item.id)
-        : [];
+  private isLocalImageSafeToTrash(imgPath: string, docPath: string | null): boolean {
+    const normImg = normalizePathKey(imgPath);
+    const allowedRoots: string[] = [];
+    if (this.ws.dir) {
+      allowedRoots.push(normalizePathKey(this.ws.dir).replace(/\/+$/, ""));
+    }
+    if (docPath) {
+      const normDoc = normalizePathKey(docPath);
+      const slash = normDoc.lastIndexOf("/");
+      if (slash > 0) allowedRoots.push(normDoc.slice(0, slash));
+    }
+    for (const root of allowedRoots) {
+      if (normImg === root || normImg.startsWith(`${root}/`)) {
+        return true;
+      }
+    }
+    return normImg.includes("/litemark/temp_assets/");
+  }
+
+  private buildImageContextEntries(e: MouseEvent): ContextMenuEntry[] {
+    const rawTarget = e.target as HTMLElement | null;
+    const imgEl = rawTarget?.closest("img") as HTMLImageElement | null;
+    if (!imgEl) return [];
+    const active = this.store.getActiveTab();
+    const rawSrc = imgEl.dataset.rawSrc || imgEl.getAttribute("src") || "";
+    const fsPath = resolveLocalImageFsPath(rawSrc, active?.filePath ?? null);
+    if (!fsPath) return [];
 
     const entries: ContextMenuEntry[] = [
       {
-        label: tab.pinned ? t("ctx.unpinTab") : t("ctx.pinTab"),
-        onSelect: () => {
-          this.store.togglePinTab(tab.id);
-          this.renderTabBar();
-          if (this.compare.active) this.compare.populateSelects();
-          this.persistSession();
+        label: t("ctx.revealImage"),
+        onSelect: () => this.revealInExplorer(fsPath),
+      },
+      {
+        label: t("ctx.copyImagePath"),
+        onSelect: () => navigator.clipboard?.writeText(fsPath),
+      },
+      {
+        label: t("ctx.trashImage"),
+        danger: true,
+        onSelect: async () => {
+          if (!this.isLocalImageSafeToTrash(fsPath, active?.filePath ?? null)) {
+            await message(t("img.trashOutOfScope"), { title: "LiteMark", kind: "warning" });
+            return;
+          }
+          const ok = await confirm(
+            t("img.trashConfirm", { name: extractFileName(fsPath) }),
+            { title: "LiteMark", kind: "warning" }
+          );
+          if (!ok) return;
+          try {
+            await invoke("move_to_trash", { path: fsPath });
+            this.ws.refreshForPath(fsPath);
+          } catch (err) {
+            await message(String(err), { title: "LiteMark", kind: "error" });
+          }
         },
       },
       { separator: true },
-      {
-        label: t("ctx.closeTab"),
-        disabled: Boolean(tab.pinned),
-        onSelect: () => this.closeTab(tab.id),
-      },
-      {
-        label: t("ctx.closeOthers"),
-        disabled: otherIds.length === 0,
-        onSelect: () => this.closeMultipleTabs(otherIds),
-      },
-      {
-        label: t("ctx.closeRight"),
-        disabled: rightIds.length === 0,
-        onSelect: () => this.closeMultipleTabs(rightIds),
-      },
-      { separator: true },
-      {
-        label: t("ctx.rename"),
-        onSelect: () => this.startTabRename(tab.id),
-      },
     ];
-
-    if (tab.filePath) {
-      const targetPath = tab.filePath;
-      entries.push(
-        {
-          label: t("ctx.revealExplorer"),
-          onSelect: () => this.revealInExplorer(targetPath),
-        },
-        {
-          label: t("ctx.copyPath"),
-          onSelect: () => navigator.clipboard?.writeText(targetPath),
-        }
-      );
-      if (this.ws.dir) {
-        const relPath = this.ws.getRelativePath(targetPath);
-        entries.push({
-          label: t("ctx.copyRelPath"),
-          onSelect: () => navigator.clipboard?.writeText(relPath),
-        });
-      }
-      entries.push(
-        { separator: true },
-        {
-          label: t("ctx.moveToTrash"),
-          danger: true,
-          onSelect: () => this.trashPathAndCloseTabs(targetPath, false),
-        }
-      );
-    }
-
-    this.contextMenu.show(e.clientX, e.clientY, entries);
+    return entries;
   }
 
   private openEditorContextMenu(e: MouseEvent): void {
@@ -1652,6 +1660,7 @@ class LiteMarkApp {
     const hasSelection = selectedText.length > 0;
 
     const entries: ContextMenuEntry[] = [
+      ...this.buildImageContextEntries(e),
       {
         label: t("ctx.cut"),
         disabled: isReadOnly || !hasSelection,
@@ -1767,6 +1776,7 @@ class LiteMarkApp {
     const active = this.store.getActiveTab();
     const selectedText = window.getSelection()?.toString() ?? "";
     const entries: ContextMenuEntry[] = [
+      ...this.buildImageContextEntries(e),
       {
         label: t("ctx.copy"),
         disabled: selectedText.length === 0,
@@ -1921,6 +1931,7 @@ class LiteMarkApp {
       await this.ws.openFolder(action.workspaceDir);
       void this.nav.refreshWorkspaceFileIndex(true);
       this.nav.scheduleBacklinksRefresh(true);
+      this.nav.scheduleTagsRefresh(true);
     }
     if (this.compare.active && action.files.length > 0 && !action.diffMode) {
       this.compare.toggle(false);
@@ -2000,172 +2011,7 @@ class LiteMarkApp {
   }
 
   private renderTabBar(): void {
-    this.elPinnedTabsContainer.innerHTML = "";
-    this.elTabsContainer.innerHTML = "";
-    let activeEl: HTMLElement | null = null;
-
-    for (const tab of this.store.tabs) {
-      const hostContainer = tab.pinned ? this.elPinnedTabsContainer : this.elTabsContainer;
-      const btn = document.createElement("div");
-      const isActive = tab.id === this.store.activeTabId;
-      btn.className = `tab-item${isActive ? " active" : ""}${tab.pinned ? " is-pinned" : ""}`;
-      btn.dataset.tabId = tab.id;
-      btn.setAttribute("role", "tab");
-      btn.title = t("tab.tooltip", { target: tab.filePath ?? tab.title });
-      if (isActive) activeEl = btn;
-
-      if (this.renamingTabId === tab.id) {
-        const input = document.createElement("input");
-        input.type = "text";
-        input.className = "tab-rename-input";
-        input.value = tab.title;
-        let done = false;
-        const finish = (commit: boolean) => {
-          if (done) return;
-          done = true;
-          if (commit) {
-            void this.commitTabRename(tab.id, input.value);
-          } else {
-            this.renamingTabId = null;
-            this.renderTabBar();
-          }
-        };
-        input.addEventListener("keydown", (e) => {
-          e.stopPropagation();
-          if (e.key === "Enter") finish(true);
-          else if (e.key === "Escape") finish(false);
-        });
-        input.addEventListener("blur", () => finish(true));
-        input.addEventListener("click", (e) => e.stopPropagation());
-        input.addEventListener("dblclick", (e) => e.stopPropagation());
-        btn.appendChild(input);
-        hostContainer.appendChild(btn);
-        window.requestAnimationFrame(() => {
-          input.focus();
-          const dotIdx = input.value.lastIndexOf(".");
-          input.setSelectionRange(0, dotIdx > 0 ? dotIdx : input.value.length);
-        });
-        continue;
-      }
-
-      if (tab.pinned) {
-        const pinIcon = document.createElement("span");
-        pinIcon.className = "tab-pin-icon";
-        pinIcon.innerHTML = TAB_PIN_ICON_SVG;
-        pinIcon.title = t("ctx.unpinTab");
-        btn.appendChild(pinIcon);
-      }
-
-      const titleSpan = document.createElement("span");
-      titleSpan.className = "tab-title";
-      titleSpan.textContent = tab.title;
-      btn.appendChild(titleSpan);
-
-      if (tab.isDirty) {
-        const dot = document.createElement("span");
-        dot.className = "tab-dirty";
-        dot.title = t("tab.dirty");
-        btn.appendChild(dot);
-      }
-
-      if (!tab.pinned) {
-        const closeBtn = document.createElement("button");
-        closeBtn.className = "tab-close";
-        closeBtn.innerHTML = TAB_CLOSE_ICON_SVG;
-        closeBtn.title = t("tab.close", {
-          shortcut: this.settings.shortcuts["file:close"] ?? "Ctrl+W",
-        });
-        closeBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          void this.closeTab(tab.id);
-        });
-        btn.appendChild(closeBtn);
-      }
-
-      btn.addEventListener("click", () => {
-        if (this.suppressNextTabClick) {
-          this.suppressNextTabClick = false;
-          return;
-        }
-        this.activateTab(tab.id);
-      });
-      btn.addEventListener("mousedown", (e) => {
-        if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close")) return;
-        const startX = e.clientX;
-        let dragging = false;
-        let dropTargetId: string | null = null;
-        let dropAfter = false;
-
-        const clearIndicators = () => {
-          hostContainer.querySelectorAll<HTMLElement>(".tab-item").forEach((el) => {
-            el.classList.remove("tab-dragging", "tab-drop-before", "tab-drop-after");
-          });
-        };
-
-        const onMove = (ev: MouseEvent) => {
-          if (!dragging && Math.abs(ev.clientX - startX) > 6) {
-            dragging = true;
-            btn.classList.add("tab-dragging");
-          }
-          if (!dragging) return;
-
-          clearIndicators();
-          btn.classList.add("tab-dragging");
-          dropTargetId = null;
-
-          const items = Array.from(
-            hostContainer.querySelectorAll<HTMLElement>(".tab-item[data-tab-id]")
-          );
-          for (const itemEl of items) {
-            const rect = itemEl.getBoundingClientRect();
-            if (ev.clientX >= rect.left && ev.clientX <= rect.right) {
-              const id = itemEl.dataset.tabId!;
-              if (id !== tab.id) {
-                dropTargetId = id;
-                dropAfter = ev.clientX > rect.left + rect.width / 2;
-                itemEl.classList.add(dropAfter ? "tab-drop-after" : "tab-drop-before");
-              }
-              break;
-            }
-          }
-        };
-
-        const onUp = () => {
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
-          clearIndicators();
-          if (dragging) {
-            this.suppressNextTabClick = true;
-            window.setTimeout(() => {
-              this.suppressNextTabClick = false;
-            }, 60);
-            if (dropTargetId && this.store.reorderTab(tab.id, dropTargetId, dropAfter)) {
-              this.renderTabBar();
-              if (this.compare.active) this.compare.populateSelects();
-              this.persistSession();
-            }
-          }
-        };
-
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
-      });
-      btn.addEventListener("dblclick", (e) => {
-        e.stopPropagation();
-        this.startTabRename(tab.id);
-      });
-      btn.addEventListener("auxclick", (e) => {
-        if (e.button === 1 && !tab.pinned) {
-          e.preventDefault();
-          void this.closeTab(tab.id);
-        }
-      });
-      btn.addEventListener("contextmenu", (e) => this.openTabContextMenu(e, tab));
-
-      hostContainer.appendChild(btn);
-    }
-
-    activeEl?.scrollIntoView({ inline: "nearest", block: "nearest" });
+    this.tabBar?.render();
   }
 
   private updateStatusBar(tab: TabDoc): void {
@@ -2341,6 +2187,7 @@ class LiteMarkApp {
           await this.ws.openFolder(picked);
           void this.nav.refreshWorkspaceFileIndex(true);
           this.nav.scheduleBacklinksRefresh(true);
+      this.nav.scheduleTagsRefresh(true);
         }
         break;
       }
@@ -3576,6 +3423,7 @@ class LiteMarkApp {
       if (this.ws.dir) {
         void this.nav.refreshWorkspaceFileIndex(true);
         this.nav.scheduleBacklinksRefresh(false);
+        this.nav.scheduleTagsRefresh(false);
       }
     });
 
@@ -3634,6 +3482,7 @@ class LiteMarkApp {
               await this.ws.openFolder(p);
               void this.nav.refreshWorkspaceFileIndex(true);
               this.nav.scheduleBacklinksRefresh(true);
+      this.nav.scheduleTagsRefresh(true);
             }
           }
         }

@@ -588,6 +588,16 @@ const zhCN = {
   "update.availablePrompt": "发现 LiteMark 新版本 v{latest}（当前 v{current}）。\n\n{notes}\n\n是否打开 GitHub Release 下载页面？",
   "update.failed": "检查更新失败：{err}",
   "customCss.reloaded": "已热重载自定义样式 custom.css",
+  // v1.2.0 Workspace Tags, Rename Link Update, Image Context Menu
+  "toc.tags": "工作区标签",
+  "toc.tagsEmpty": "工作区暂无 #标签",
+  "rename.updateLinksConfirm": "发现 {files} 个文档中共有 {count} 处引用了「{oldName}」，是否自动更新为「{newName}」？",
+  "rename.updateLinksDone": "已同步更新 {files} 个文档中的 {count} 处引用链接。",
+  "ctx.revealImage": "在资源管理器中定位图片",
+  "ctx.copyImagePath": "复制图片路径",
+  "ctx.trashImage": "将图片移入回收站",
+  "img.trashConfirm": "确定将本地图片「{name}」移入系统回收站吗？",
+  "img.trashOutOfScope": "出于安全保护，仅允许删除当前文档目录或工作区内的本地图片。",
 } as const;
 
 export type I18nKey = keyof typeof zhCN;
@@ -1179,6 +1189,16 @@ const enUS: Record<I18nKey, string> = {
   "update.availablePrompt": "LiteMark v{latest} is available (current: v{current}).\n\n{notes}\n\nOpen GitHub Releases download page?",
   "update.failed": "Update check failed: {err}",
   "customCss.reloaded": "Custom CSS reloaded",
+  // v1.2.0 Workspace Tags, Rename Link Update, Image Context Menu
+  "toc.tags": "Workspace Tags",
+  "toc.tagsEmpty": "No #tags found in workspace",
+  "rename.updateLinksConfirm": "Found {count} link(s) across {files} file(s) referencing \"{oldName}\". Update them to \"{newName}\"?",
+  "rename.updateLinksDone": "Updated {count} link(s) across {files} file(s).",
+  "ctx.revealImage": "Reveal Image in Explorer",
+  "ctx.copyImagePath": "Copy Image Path",
+  "ctx.trashImage": "Move Image to Recycle Bin",
+  "img.trashConfirm": "Move local image \"{name}\" to the Recycle Bin?",
+  "img.trashOutOfScope": "For safety, only local images inside the current document folder or workspace can be trashed.",
 };
 
 const DICTS: Record<LocaleCode, Record<I18nKey, string>> = {

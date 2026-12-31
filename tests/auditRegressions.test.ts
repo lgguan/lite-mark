@@ -45,8 +45,8 @@ import {
 } from "../src/state/settingsStore";
 import { showSaveConfirmModal } from "../src/ui/confirmModal";
 import { sanitizeMermaidSvg } from "../src/ui/tocOutlineController";
-import { buildNewNotePath } from "../src/editor/noteLinks";
-import { resolveMarkdownImageSrc } from "../src/preview/previewRenderer";
+import { buildNewNotePath, rewriteNoteLinksInText } from "../src/editor/noteLinks";
+import { resolveLocalImageFsPath, resolveMarkdownImageSrc } from "../src/preview/previewRenderer";
 import { findMultiLineBlocks } from "../src/editor/livePreview";
 import { compareSemver, computeDocStats } from "../src/ui/updateChecker";
 
@@ -517,5 +517,32 @@ describe("Audit regressions: security, read-only, editor, scroll sync, and hot e
     expect(compareSemver("1.10.0", "1.2.0")).toBeGreaterThan(0);
     expect(compareSemver("v1.1.0", "1.1.0")).toBe(0);
     expect(compareSemver("1.0.9", "1.1.0")).toBeLessThan(0);
+  });
+
+  it("rewrites Wiki and relative Markdown links on note rename while skipping code fences (v1.2.0)", () => {
+    const src = [
+      "See [[spec|Design]] and [[spec#goals]]",
+      "And [doc](./spec.md#s1) plus [remote](https://example.com/spec.md)",
+      "```markdown",
+      "[[spec]] [code](./spec.md)",
+      "```",
+    ].join("\n");
+    const { nextText, count } = rewriteNoteLinksInText(
+      src,
+      "C:\\ws\\docs\\spec.md",
+      "C:\\ws\\docs\\design.md",
+      "C:\\ws"
+    );
+    expect(count).toBe(3);
+    expect(nextText).toContain("[[design|Design]]");
+    expect(nextText).toContain("[[design#goals]]");
+    expect(nextText).toContain("[doc](./design.md#s1)");
+    expect(nextText).toContain("https://example.com/spec.md");
+    expect(nextText).toContain("```markdown\n[[spec]] [code](./spec.md)\n```");
+
+    expect(resolveLocalImageFsPath("./assets/shot.png", "C:\\ws\\docs\\a.md")).toBe(
+      "C:\\ws\\docs\\assets\\shot.png"
+    );
+    expect(resolveLocalImageFsPath("https://example.com/a.png", "C:\\ws\\docs\\a.md")).toBeNull();
   });
 });

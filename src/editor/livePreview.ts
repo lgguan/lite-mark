@@ -73,7 +73,7 @@ export interface InlineExtMatch {
   from: number;
   to: number;
   markLen: number;
-  kind: "highlight" | "sup" | "sub" | "math" | "footnoteRef" | "emoji" | "wikiLink";
+  kind: "highlight" | "sup" | "sub" | "math" | "footnoteRef" | "emoji" | "wikiLink" | "tag";
   inner: string;
 }
 
@@ -313,6 +313,22 @@ export function findInlineExtMatches(
     if (used.some((u) => strictRangesOverlap(u.from, u.to, from, to))) continue;
     used.push({ from, to });
     matches.push({ from, to, markLen: 1, kind: "emoji", inner: emojiDefs[key] });
+  }
+
+  // Inline #tag pills (consistent with Preview .lm-inline-tag and Workspace Tags panel)
+  const tagRegex = /(^|[\s([（【,，、;；])#([^\s#`()[\]{}<>,，。、;；:：!?！？"'\\]+)/g;
+  let tagMatch: RegExpExecArray | null;
+  while ((tagMatch = tagRegex.exec(lineText)) !== null) {
+    const lead = tagMatch[1];
+    const raw = tagMatch[2].replace(/[/-]+$/, "");
+    if (!raw || !/[\p{L}]/u.test(raw)) continue;
+    if (/^[0-9a-f]{3}$|^[0-9a-f]{4}$|^[0-9a-f]{6}$|^[0-9a-f]{8}$/i.test(raw)) continue;
+    const hashOffset = tagMatch.index + lead.length;
+    const from = lineFrom + hashOffset;
+    const to = from + 1 + raw.length;
+    if (used.some((u) => strictRangesOverlap(u.from, u.to, from, to))) continue;
+    used.push({ from, to });
+    matches.push({ from, to, markLen: 0, kind: "tag", inner: raw });
   }
 
   return matches.sort((a, b) => a.from - b.from);
@@ -1217,6 +1233,11 @@ function buildViewportInlineDecorations(
       const extMatches = findInlineExtMatches(line.text, line.from, lineCodeSpans);
 
       for (const em of extMatches) {
+        if (em.kind === "tag") {
+          decos.push(Decoration.mark({ class: "cm-lp-tag" }).range(em.from, em.to));
+          continue;
+        }
+
         if (em.kind === "math") {
           if (!isRangeRevealed(em.from, em.to)) {
             addReplace(
