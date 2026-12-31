@@ -179,9 +179,9 @@ LiteMark v$version (Portable Edition)
 1. Double-click litemark.exe to launch without installation or admin privileges.
 2. Because portable.marker is present, drafts and window state stay inside the local .\data\ folder.
 3. Optional CLI usage: add this folder to User PATH, then run ``lm README.md`` or ``lm .``.
-4. Optional shell integration: Scoop installs automatically patch and import install-context.reg;
-   for manual portable use, replace {{EXE_PATH}} in install-context.reg (with \\) and double-click it,
-   or double-click uninstall-context.reg to remove all HKCU entries.
+4. Optional shell integration: Scoop installs automatically patch {{EXE_PATH}} in install-context.reg;
+   run `reg import install-context.reg` (or double-click it) to register HKCU file associations & context menus,
+   and run `reg import uninstall-context.reg` to remove all HKCU entries.
 "@
     Set-Content -Path (Join-Path $stageDir "README-PORTABLE.txt") -Value $portableNote -Encoding UTF8
 

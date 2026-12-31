@@ -117,7 +117,8 @@ describe("v1.5.0 Scoop Bucket Manifest", () => {
     expect(scoopManifest.persist).toBe("data");
     expect(scoopManifest.architecture["64bit"].url).toContain("LiteMark_1.5.1_x64-portable.zip");
     expect(scoopManifest.post_install.join("\n")).toContain("install-context.reg");
-    expect(scoopManifest.pre_uninstall.join("\n")).toContain("uninstall-context.reg");
+    expect(scoopManifest.post_install.join("\n")).not.toContain("reg.exe import");
+    expect(scoopManifest.notes.join("\n")).toContain("uninstall-context.reg");
     expect(scoopManifest.checkver.github).toBe("https://github.com/lgguan/lite-mark");
     expect(scoopManifest.autoupdate.architecture["64bit"].url).toContain("$version");
   });

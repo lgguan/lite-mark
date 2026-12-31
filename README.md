@@ -1,8 +1,10 @@
 ---
 title: LiteMark 功能指南与语法测试
 author: LiteMark Contributors
-version: 1.5.0
+version: 1.5.1
 ---
+
+**中文文档** | [English](README_en.md)
 
 # LiteMark — 轻量级 Windows Markdown 编辑器
 
@@ -31,10 +33,10 @@ version: 1.5.0
   scoop bucket add litemark https://github.com/lgguan/lite-mark
   scoop install litemark
   ```
-  自动配置 `lm` 命令行与开始菜单快捷方式，并持久化 `data/` 目录（升级不丢草稿、模板与自定义样式）。
-- **NSIS 安装包**：运行 `LiteMark_1.5.0_x64-setup.exe`，自动安装至 `%LOCALAPPDATA%\LiteMark` 并配置 `lm` 命令行。
+  自动配置 `lm` 命令行与开始菜单快捷方式，并持久化 `data/` 目录（升级不丢草稿、模板与自定义样式）。如需注册 `.md` 关联与右键菜单，可按安装提示运行 `reg import "<安装目录>\install-context.reg"`。
+- **NSIS 安装包**：运行 `LiteMark_1.5.1_x64-setup.exe`，自动安装至 `%LOCALAPPDATA%\LiteMark` 并配置 `lm` 命令行。
 - **脚本安装（开发者）**：`.\scripts\install-user.ps1 -CloseRunning`（单用户免管理员，注册 `.md` 右键菜单与默认关联）。
-- **免安装便携包**：解压 `LiteMark_1.5.0_x64-portable.zip` 即可直接运行（检测到同目录 `portable.marker` 自动将草稿与状态保存在本地 `data/` 目录）。
+- **免安装便携包**：解压 `LiteMark_1.5.1_x64-portable.zip` 即可直接运行（检测到同目录 `portable.marker` 自动将草稿与状态保存在本地 `data/` 目录）。
 - **一键发布打包**：`.\scripts\build-release.ps1`（自动跑全量测试并同时产出 NSIS 安装包与 Portable ZIP）。
 
 常用命令行用法（非阻塞转发至已有实例）：

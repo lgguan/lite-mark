@@ -25,28 +25,12 @@
     "if (Test-Path $regPath) {",
     "    $currentExe = (Join-Path (Split-Path $dir -Parent) 'current\\litemark.exe').Replace('\\', '\\\\')",
     "    (Get-Content $regPath -Raw).Replace('{{EXE_PATH}}', $currentExe) | Set-Content $regPath -Encoding Unicode",
-    "    & reg.exe import $regPath 2>&1 | Out-Null",
-    "    if ($LASTEXITCODE -eq 0) {",
-    "        Write-Host 'LiteMark file associations and Explorer context menu registered.' -ForegroundColor Green",
-    "    } else {",
-    "        Write-Host \"Auto-import of install-context.reg failed. Please run manually: reg import `\"$regPath`\"\" -ForegroundColor Yellow",
-    "    }",
-    "}"
-  ],
-  "pre_uninstall": [
-    "if ($cmd -eq 'uninstall') {",
-    "    $unregPath = Join-Path $dir 'uninstall-context.reg'",
-    "    if (Test-Path $unregPath) {",
-    "        & reg.exe import $unregPath 2>&1 | Out-Null",
-    "    }",
     "}"
   ],
   "notes": [
-    "LiteMark automatically imports HKCU file associations & Explorer context menus via:",
-    "  $dir\\install-context.reg",
-    "If auto-import failed or you want to re-apply manually, run:",
+    "To register HKCU file associations and Explorer context menus, run:",
     "  reg import \"$dir\\install-context.reg\"",
-    "To remove context menus manually without uninstalling, run:",
+    "To remove them before or without uninstalling, run:",
     "  reg import \"$dir\\uninstall-context.reg\""
   ],
   "checkver": {
