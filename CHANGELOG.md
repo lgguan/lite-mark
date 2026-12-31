@@ -2,6 +2,15 @@
 
 All notable changes to **LiteMark** are documented in this file.
 
+## [1.1.0] - 2026-12-31
+
+### Added
+- **Pinned Tabs & Partitioned Reordering**: Pin/unpin tabs from the tab context menu or Command Palette (`file:toggle-pin`). Pinned tabs stay grouped on the left, hide the close button, resist `Ctrl+W` / Close Others / Close Right, and persist across sessions.
+- **Custom CSS Injection (`custom.css`)**: Open and edit `%LOCALAPPDATA%\LiteMark\custom.css` (or `data\custom.css` in portable mode) directly from Settings or Command Palette (`app:custom-css`) with automatic hot-reload on save and automatic inclusion in HTML/PDF/PNG exports.
+- **Myers Diff for Long Documents**: Upgraded `diffHighlight` to Myers $O((M+N)D)$ diff, removing the ~1,582-line quadratic DP truncation so 5,000+ line documents highlight accurately.
+- **Detailed Document Statistics Popover & Quick Path Copy**: Click the status bar word count to inspect CJK characters, Latin words, characters with/without spaces, lines, paragraphs, and reading time; copy absolute or workspace-relative paths from the tab context menu and Command Palette.
+- **Lightweight GitHub Releases Update Checker**: Manual update check from Settings or Command Palette (`app:check-update`), plus an opt-in startup check setting (off by default to preserve zero background network usage).
+
 ## [1.0.0] - 2026-12-31
 
 First stable Windows release of **LiteMark** (Tauri 2 + Rust + CodeMirror 6 + Edge WebView2).

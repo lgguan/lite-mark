@@ -16,6 +16,7 @@ export interface TabDoc {
   externalModified: boolean;
   externalRemoved?: boolean;
   readOnly?: boolean;
+  pinned?: boolean;
   scrollTop: number;
 }
 
@@ -122,11 +123,30 @@ export class TabStore {
     return { nextActiveId: this.activeTabId };
   }
 
+  public togglePinTab(tabId: string): boolean {
+    const idx = this.tabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return false;
+    const [tab] = this.tabs.splice(idx, 1);
+    const nextPinned = !tab.pinned;
+    tab.pinned = nextPinned;
+    // Keep all pinned tabs contiguous at the left edge
+    let insertAt = 0;
+    while (insertAt < this.tabs.length && this.tabs[insertAt].pinned) {
+      insertAt++;
+    }
+    this.tabs.splice(insertAt, 0, tab);
+    return nextPinned;
+  }
+
   public reorderTab(draggedId: string, targetId: string, insertAfter: boolean): boolean {
     if (draggedId === targetId) return false;
     const fromIdx = this.tabs.findIndex((t) => t.id === draggedId);
     const targetIdx = this.tabs.findIndex((t) => t.id === targetId);
     if (fromIdx === -1 || targetIdx === -1) return false;
+    // Keep pinned and unpinned partitions separate
+    if (Boolean(this.tabs[fromIdx].pinned) !== Boolean(this.tabs[targetIdx].pinned)) {
+      return false;
+    }
 
     const [moved] = this.tabs.splice(fromIdx, 1);
     const newTargetIdx = this.tabs.findIndex((t) => t.id === targetId);

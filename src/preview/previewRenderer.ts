@@ -609,5 +609,11 @@ export async function collectExportStylesCss(
   includeKatex = true
 ): Promise<string> {
   const base = await collectExportBaseCss(includeKatex);
-  return [collectThemeVariantCss(theme, colorScheme), base].join("\n");
+  const customCss =
+    typeof document !== "undefined"
+      ? document.getElementById("lm-custom-css")?.textContent?.trim() ?? ""
+      : "";
+  return [collectThemeVariantCss(theme, colorScheme), base, customCss]
+    .filter(Boolean)
+    .join("\n");
 }

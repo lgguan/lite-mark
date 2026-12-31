@@ -195,6 +195,7 @@ export interface UserSettings {
   syncScroll: boolean;
   hotExit: boolean;
   autoSave: boolean;
+  checkUpdatesOnStartup: boolean;
   restoreLastSession: boolean;
   showFloatingToolbar: boolean;
   showTocOutline: boolean;
@@ -267,6 +268,7 @@ export interface SessionTabRecord {
   filePath: string;
   viewMode: ViewMode;
   scrollTop: number;
+  pinned?: boolean;
 }
 
 export interface SavedSession {
@@ -324,6 +326,7 @@ export function defaultSettings(): UserSettings {
     syncScroll: true,
     hotExit: true,
     autoSave: false,
+    checkUpdatesOnStartup: false,
     restoreLastSession: true,
     showFloatingToolbar: true,
     showTocOutline: true,
@@ -374,6 +377,10 @@ export function loadUserSettings(): UserSettings {
         editorFontSize: clampNumber(parsed.editorFontSize, 11, 28, base.editorFontSize),
         previewFontSize: clampNumber(parsed.previewFontSize, 11, 28, base.previewFontSize),
         autoSave: typeof parsed.autoSave === "boolean" ? parsed.autoSave : base.autoSave,
+        checkUpdatesOnStartup:
+          typeof parsed.checkUpdatesOnStartup === "boolean"
+            ? parsed.checkUpdatesOnStartup
+            : base.checkUpdatesOnStartup,
         splitPercent: clampNumber(parsed.splitPercent, 20, 80, base.splitPercent),
         imageAssetsDir: sanitizeAssetsDir(parsed.imageAssetsDir ?? base.imageAssetsDir),
         shortcuts: { ...base.shortcuts, ...(parsed.shortcuts ?? {}) },

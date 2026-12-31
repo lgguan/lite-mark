@@ -44,4 +44,19 @@ describe("diffHighlight", () => {
     view.destroy();
     host.remove();
   });
+
+  it("handles 3,000-line documents without quadratic truncation via Myers diff", () => {
+    const base = Array.from({ length: 3000 }, (_, i) => `Paragraph line ${i + 1}`);
+    const right = [...base];
+    right[9] = "Modified near top";
+    right.splice(2950, 0, "Inserted near bottom");
+
+    const res = computeLineDiff(base.join("\n"), right.join("\n"));
+    expect(res.truncated).toBe(false);
+    expect(res.leftLines.get(10)).toBe("mod");
+    expect(res.rightLines.get(10)).toBe("mod");
+    expect(res.rightLines.get(2951)).toBe("add");
+    expect(res.leftLines.size).toBe(1);
+    expect(res.rightLines.size).toBe(2);
+  });
 });

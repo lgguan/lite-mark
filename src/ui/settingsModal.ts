@@ -14,6 +14,8 @@ import { ViewMode } from "../state/tabStore";
 export interface SettingsModalDeps {
   getSettings: () => UserSettings;
   onSettingsUpdated: () => void;
+  onOpenCustomCss?: () => Promise<void> | void;
+  onCheckUpdate?: () => Promise<void> | void;
 }
 
 /**
@@ -97,6 +99,8 @@ export class SettingsModalController {
     (document.getElementById("set-auto-save") as HTMLInputElement).checked = settings.autoSave;
     (document.getElementById("set-floating-bar") as HTMLInputElement).checked =
       settings.showFloatingToolbar;
+    const chkUpdates = document.getElementById("set-check-updates") as HTMLInputElement | null;
+    if (chkUpdates) chkUpdates.checked = settings.checkUpdatesOnStartup;
 
     this.renderShortcuts();
     this.elOverlay.classList.remove("hidden");
@@ -236,6 +240,8 @@ export class SettingsModalController {
       settings.showFloatingToolbar = (
         document.getElementById("set-floating-bar") as HTMLInputElement
       ).checked;
+      const chkUpdates = document.getElementById("set-check-updates") as HTMLInputElement | null;
+      if (chkUpdates) settings.checkUpdatesOnStartup = chkUpdates.checked;
 
       saveUserSettings(settings);
       this.deps.onSettingsUpdated();
@@ -243,6 +249,14 @@ export class SettingsModalController {
 
     panelGeneral.querySelectorAll("select, input").forEach((el) => {
       el.addEventListener("change", syncGeneralFromInputs);
+    });
+
+    document.getElementById("btn-edit-custom-css")?.addEventListener("click", () => {
+      this.elOverlay.classList.add("hidden");
+      void this.deps.onOpenCustomCss?.();
+    });
+    document.getElementById("btn-check-update")?.addEventListener("click", () => {
+      void this.deps.onCheckUpdate?.();
     });
 
     document.getElementById("btn-reset-shortcuts")!.addEventListener("click", () => {

@@ -19,6 +19,7 @@
           </svg>
         </div>
 
+        <div id="pinned-tabs-container" class="pinned-tabs-container" role="tablist"></div>
         <div id="tabs-container" class="tabs-container" role="tablist" title="双击空白处新建标签页" data-i18n-tooltip="titlebar.tabsTooltip"></div>
 
         <div class="tab-actions">
@@ -385,7 +386,8 @@
         </div>
         <div class="status-right">
           <button id="status-cursor" type="button" class="status-btn" title="点击跳转到指定行 (Ctrl+G)" data-i18n-tooltip="status.cursorTip">行 1, 列 1</button>
-          <span id="status-stats">0 字符 · 1 行 · 约 1 分钟阅读</span>
+          <button id="status-stats" type="button" class="status-btn" title="点击查看详细文档统计" data-i18n-tooltip="status.statsTip">0 字符 · 1 行 · 约 1 分钟阅读</button>
+          <div id="stats-popover" class="stats-popover hidden" role="dialog" aria-label="文档统计"></div>
           <button id="btn-readonly" type="button" class="status-btn" title="点击切换只读锁定 (Ctrl+Alt+R)" data-i18n-tooltip="status.readonlyTip" data-i18n="status.editable">可编辑</button>
           <button id="btn-eol" class="status-btn" title="点击切换换行符" data-i18n-tooltip="status.eolTip">CRLF</button>
           <button id="btn-encoding" class="status-btn" title="点击切换保存编码" data-i18n-tooltip="status.encodingTip">UTF-8</button>
@@ -608,6 +610,15 @@
             <span data-i18n="settings.floatingBar">选中文本/表格时显示鼠标悬浮快捷栏</span>
             <input id="set-floating-bar" type="checkbox" />
           </label>
+          <label class="dialog-row">
+            <span data-i18n="settings.checkUpdatesStartup">启动时静默检查 GitHub 新版本（默认关闭）</span>
+            <input id="set-check-updates" type="checkbox" />
+          </label>
+          <div class="dialog-row settings-inline-actions">
+            <button id="btn-edit-custom-css" type="button" class="tb-btn" data-i18n="settings.editCustomCss">编辑自定义样式 (custom.css)</button>
+            <button id="btn-check-update" type="button" class="tb-btn" data-i18n="settings.checkUpdateNow">检查更新</button>
+          </div>
+          <div id="update-status-hint" class="settings-update-hint hidden"></div>
         </div>
 
         <div id="settings-panel-shortcuts" class="settings-panel hidden">

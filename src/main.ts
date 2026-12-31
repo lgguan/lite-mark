@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { confirm, message, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 import { EditorAppearance, EditorManager, FloatingSelectionInfo } from "./editor/editorManager";
 import { openSublimeSearch } from "./editor/searchPanel";
@@ -72,7 +73,11 @@ import { ExportModalsController } from "./ui/exportModals";
 import { NoteNavigationController } from "./ui/noteNavigation";
 import { SettingsModalController } from "./ui/settingsModal";
 import { TocOutlineController } from "./ui/tocOutlineController";
+import { APP_VERSION, checkForGitHubUpdate, computeDocStats } from "./ui/updateChecker";
 import { WorkspaceEntry, WorkspaceSidebarController } from "./ui/workspaceSidebar";
+
+const TAB_PIN_ICON_SVG =
+  '<svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M9.828.722a.5.5 0 0 1 .354.146l4.95 4.95a.5.5 0 0 1 0 .707c-.48.48-1.072.588-1.503.588-.177 0-.335-.018-.46-.039l-3.134 3.134a6 6 0 0 1 .16 1.013c.046.702-.032 1.687-.72 2.375a.5.5 0 0 1-.707 0l-2.829-2.828-3.182 3.182c-.195.195-1.219.902-1.414.707s.512-1.22.707-1.414l3.182-3.182-2.828-2.829a.5.5 0 0 1 0-.707c.688-.688 1.673-.767 2.375-.72a6 6 0 0 1 1.013.16l3.134-3.133a3 3 0 0 1-.04-.461c0-.43.108-1.022.589-1.503a.5.5 0 0 1 .353-.146z"/></svg>';
 
 interface ImageCleanupResult {
   targetDir: string;
@@ -156,6 +161,8 @@ class LiteMarkApp {
 
   private themeMdStyleEl!: HTMLStyleElement;
   private themeHljsStyleEl!: HTMLStyleElement;
+  private customCssStyleEl!: HTMLStyleElement;
+  private customCssPath: string | null = null;
   private cursorPos = { line: 1, col: 1 };
   private selectionStats = { chars: 0, lines: 0 };
   private autoSaveTimers = new Map<string, number>();
@@ -166,6 +173,7 @@ class LiteMarkApp {
   private zoomToastHovered = false;
   private elZoomToast = document.getElementById("zoom-toast")!;
 
+  private elPinnedTabsContainer = document.getElementById("pinned-tabs-container")!;
   private elTabsContainer = document.getElementById("tabs-container")!;
   private elDragSpacer = document.getElementById("titlebar-drag-spacer")!;
   private elWorkspace = document.getElementById("workspace")!;
@@ -195,6 +203,7 @@ class LiteMarkApp {
   private elStatusPath = document.getElementById("status-path")!;
   private elStatusCursor = document.getElementById("status-cursor")!;
   private elStatusStats = document.getElementById("status-stats")!;
+  private elStatsPopover = document.getElementById("stats-popover")!;
   private elBtnReadonly = document.getElementById("btn-readonly")!;
   private elBtnEol = document.getElementById("btn-eol")!;
   private elBtnEncoding = document.getElementById("btn-encoding")!;
@@ -498,6 +507,8 @@ class LiteMarkApp {
     this.settingsModal = new SettingsModalController({
       getSettings: () => this.settings,
       onSettingsUpdated: () => this.applySettingsToRuntime(),
+      onOpenCustomCss: () => this.openCustomCssFile(),
+      onCheckUpdate: () => this.checkForUpdates(false),
     });
 
     this.compare = new CompareController({
@@ -600,6 +611,10 @@ class LiteMarkApp {
     await this.bindTauriListeners();
     await this.restoreSessionAndLaunchArgs();
     await this.updateMaximizeButtonIcon();
+    void this.loadCustomCss();
+    if (this.settings.checkUpdatesOnStartup) {
+      window.setTimeout(() => void this.checkForUpdates(true), 3000);
+    }
   }
 
   private injectThemeStyles(): void {
@@ -607,8 +622,116 @@ class LiteMarkApp {
     this.themeMdStyleEl.id = "theme-markdown-css";
     this.themeHljsStyleEl = document.createElement("style");
     this.themeHljsStyleEl.id = "theme-hljs-css";
+    this.customCssStyleEl = document.createElement("style");
+    this.customCssStyleEl.id = "lm-custom-css";
     document.head.appendChild(this.themeMdStyleEl);
     document.head.appendChild(this.themeHljsStyleEl);
+    document.head.appendChild(this.customCssStyleEl);
+  }
+
+  private async loadCustomCss(): Promise<void> {
+    try {
+      const css = await invoke<string>("read_custom_css");
+      this.customCssStyleEl.textContent = css;
+    } catch {
+      // Ignore missing or unreadable custom.css
+    }
+  }
+
+  private async openCustomCssFile(): Promise<void> {
+    try {
+      const path = await invoke<string>("ensure_custom_css_file");
+      this.customCssPath = path;
+      await this.openFilePath(path, { explicitViewMode: "editor" });
+      await this.loadCustomCss();
+    } catch (err) {
+      await message(t("dialog.openFail", { err: String(err) }), {
+        title: "LiteMark",
+        kind: "error",
+      });
+    }
+  }
+
+  private async checkForUpdates(quiet: boolean): Promise<void> {
+    const hintEl = document.getElementById("update-status-hint");
+    if (hintEl && !quiet) {
+      hintEl.textContent = t("update.checking");
+      hintEl.classList.remove("hidden");
+    }
+    const res = await checkForGitHubUpdate(APP_VERSION);
+    if (res.status === "available" && res.latestVersion) {
+      if (hintEl) {
+        hintEl.textContent = t("update.availableTitle", { ver: res.latestVersion });
+        hintEl.classList.remove("hidden");
+      }
+      const openRelease = await confirm(
+        t("update.availablePrompt", {
+          latest: res.latestVersion,
+          current: res.currentVersion,
+          notes: res.notes || "See GitHub Release for details.",
+        }),
+        { title: t("update.availableTitle", { ver: res.latestVersion }), kind: "info" }
+      );
+      if (openRelease && res.releaseUrl) {
+        void openUrl(res.releaseUrl);
+      }
+      return;
+    }
+    if (res.status === "up-to-date") {
+      if (hintEl && !quiet) {
+        hintEl.textContent = t("update.upToDate", { ver: res.currentVersion });
+        hintEl.classList.remove("hidden");
+      } else if (!quiet) {
+        await message(t("update.upToDate", { ver: res.currentVersion }), { title: "LiteMark" });
+      }
+      return;
+    }
+    if (!quiet) {
+      const errMsg = t("update.failed", { err: res.error ?? "network" });
+      if (hintEl) {
+        hintEl.textContent = errMsg;
+        hintEl.classList.remove("hidden");
+      } else {
+        await message(errMsg, { title: "LiteMark", kind: "error" });
+      }
+    }
+  }
+
+  private toggleStatsPopover(forceShow?: boolean): void {
+    const willShow =
+      forceShow !== undefined ? forceShow : this.elStatsPopover.classList.contains("hidden");
+    if (!willShow) {
+      this.elStatsPopover.classList.add("hidden");
+      return;
+    }
+    const stats = computeDocStats(this.editor.view.state.doc.toString());
+    this.elStatsPopover.innerHTML = "";
+    const title = document.createElement("div");
+    title.className = "stats-popover-title";
+    title.textContent = t("stats.title");
+    this.elStatsPopover.appendChild(title);
+
+    const rows: Array<[string, string]> = [
+      [t("stats.cjkChars"), String(stats.cjkChars)],
+      [t("stats.latinWords"), String(stats.latinWords)],
+      [t("stats.charsWithSpaces"), String(stats.chars)],
+      [t("stats.charsNoSpaces"), String(stats.charsNoSpaces)],
+      [t("stats.lines"), String(stats.lines)],
+      [t("stats.paragraphs"), String(stats.paragraphs)],
+      [t("stats.readTime"), t("stats.minutes", { min: Math.max(1, stats.readMinutes) })],
+    ];
+    for (const [label, value] of rows) {
+      const row = document.createElement("div");
+      row.className = "stats-popover-row";
+      const lSpan = document.createElement("span");
+      lSpan.textContent = label;
+      const vStrong = document.createElement("strong");
+      vStrong.textContent = value;
+      row.appendChild(lSpan);
+      row.appendChild(vStrong);
+      this.elStatsPopover.appendChild(row);
+    }
+    this.elStatsPopover.classList.remove("hidden");
   }
 
   private applySettingsToRuntime(): void {
@@ -1086,6 +1209,13 @@ class LiteMarkApp {
       this.ws.refreshForPath(targetPath);
       this.nav?.scheduleBacklinksRefresh(false);
       this.persistSession();
+      if (
+        (this.customCssPath && normalizePathKey(this.customCssPath) === targetNorm) ||
+        targetNorm.endsWith("/litemark/custom.css") ||
+        targetNorm.endsWith("/data/custom.css")
+      ) {
+        void this.loadCustomCss();
+      }
       return true;
     } catch (err) {
       await message(t("dialog.saveFail", { err: String(err) }), {
@@ -1435,12 +1565,31 @@ class LiteMarkApp {
     e.preventDefault();
     e.stopPropagation();
     const idx = this.store.tabs.findIndex((item) => item.id === tab.id);
-    const otherIds = this.store.tabs.filter((item) => item.id !== tab.id).map((item) => item.id);
-    const rightIds = idx >= 0 ? this.store.tabs.slice(idx + 1).map((item) => item.id) : [];
+    const otherIds = this.store.tabs
+      .filter((item) => item.id !== tab.id && !item.pinned)
+      .map((item) => item.id);
+    const rightIds =
+      idx >= 0
+        ? this.store.tabs
+            .slice(idx + 1)
+            .filter((item) => !item.pinned)
+            .map((item) => item.id)
+        : [];
 
     const entries: ContextMenuEntry[] = [
       {
+        label: tab.pinned ? t("ctx.unpinTab") : t("ctx.pinTab"),
+        onSelect: () => {
+          this.store.togglePinTab(tab.id);
+          this.renderTabBar();
+          if (this.compare.active) this.compare.populateSelects();
+          this.persistSession();
+        },
+      },
+      { separator: true },
+      {
         label: t("ctx.closeTab"),
+        disabled: Boolean(tab.pinned),
         onSelect: () => this.closeTab(tab.id),
       },
       {
@@ -1470,7 +1619,16 @@ class LiteMarkApp {
         {
           label: t("ctx.copyPath"),
           onSelect: () => navigator.clipboard?.writeText(targetPath),
-        },
+        }
+      );
+      if (this.ws.dir) {
+        const relPath = this.ws.getRelativePath(targetPath);
+        entries.push({
+          label: t("ctx.copyRelPath"),
+          onSelect: () => navigator.clipboard?.writeText(relPath),
+        });
+      }
+      entries.push(
         { separator: true },
         {
           label: t("ctx.moveToTrash"),
@@ -1842,13 +2000,15 @@ class LiteMarkApp {
   }
 
   private renderTabBar(): void {
+    this.elPinnedTabsContainer.innerHTML = "";
     this.elTabsContainer.innerHTML = "";
     let activeEl: HTMLElement | null = null;
 
     for (const tab of this.store.tabs) {
+      const hostContainer = tab.pinned ? this.elPinnedTabsContainer : this.elTabsContainer;
       const btn = document.createElement("div");
       const isActive = tab.id === this.store.activeTabId;
-      btn.className = `tab-item${isActive ? " active" : ""}`;
+      btn.className = `tab-item${isActive ? " active" : ""}${tab.pinned ? " is-pinned" : ""}`;
       btn.dataset.tabId = tab.id;
       btn.setAttribute("role", "tab");
       btn.title = t("tab.tooltip", { target: tab.filePath ?? tab.title });
@@ -1879,13 +2039,21 @@ class LiteMarkApp {
         input.addEventListener("click", (e) => e.stopPropagation());
         input.addEventListener("dblclick", (e) => e.stopPropagation());
         btn.appendChild(input);
-        this.elTabsContainer.appendChild(btn);
+        hostContainer.appendChild(btn);
         window.requestAnimationFrame(() => {
           input.focus();
           const dotIdx = input.value.lastIndexOf(".");
           input.setSelectionRange(0, dotIdx > 0 ? dotIdx : input.value.length);
         });
         continue;
+      }
+
+      if (tab.pinned) {
+        const pinIcon = document.createElement("span");
+        pinIcon.className = "tab-pin-icon";
+        pinIcon.innerHTML = TAB_PIN_ICON_SVG;
+        pinIcon.title = t("ctx.unpinTab");
+        btn.appendChild(pinIcon);
       }
 
       const titleSpan = document.createElement("span");
@@ -1900,17 +2068,19 @@ class LiteMarkApp {
         btn.appendChild(dot);
       }
 
-      const closeBtn = document.createElement("button");
-      closeBtn.className = "tab-close";
-      closeBtn.innerHTML = TAB_CLOSE_ICON_SVG;
-      closeBtn.title = t("tab.close", {
-        shortcut: this.settings.shortcuts["file:close"] ?? "Ctrl+W",
-      });
-      closeBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        void this.closeTab(tab.id);
-      });
-      btn.appendChild(closeBtn);
+      if (!tab.pinned) {
+        const closeBtn = document.createElement("button");
+        closeBtn.className = "tab-close";
+        closeBtn.innerHTML = TAB_CLOSE_ICON_SVG;
+        closeBtn.title = t("tab.close", {
+          shortcut: this.settings.shortcuts["file:close"] ?? "Ctrl+W",
+        });
+        closeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void this.closeTab(tab.id);
+        });
+        btn.appendChild(closeBtn);
+      }
 
       btn.addEventListener("click", () => {
         if (this.suppressNextTabClick) {
@@ -1927,7 +2097,7 @@ class LiteMarkApp {
         let dropAfter = false;
 
         const clearIndicators = () => {
-          this.elTabsContainer.querySelectorAll<HTMLElement>(".tab-item").forEach((el) => {
+          hostContainer.querySelectorAll<HTMLElement>(".tab-item").forEach((el) => {
             el.classList.remove("tab-dragging", "tab-drop-before", "tab-drop-after");
           });
         };
@@ -1944,7 +2114,7 @@ class LiteMarkApp {
           dropTargetId = null;
 
           const items = Array.from(
-            this.elTabsContainer.querySelectorAll<HTMLElement>(".tab-item[data-tab-id]")
+            hostContainer.querySelectorAll<HTMLElement>(".tab-item[data-tab-id]")
           );
           for (const itemEl of items) {
             const rect = itemEl.getBoundingClientRect();
@@ -1985,14 +2155,14 @@ class LiteMarkApp {
         this.startTabRename(tab.id);
       });
       btn.addEventListener("auxclick", (e) => {
-        if (e.button === 1) {
+        if (e.button === 1 && !tab.pinned) {
           e.preventDefault();
           void this.closeTab(tab.id);
         }
       });
       btn.addEventListener("contextmenu", (e) => this.openTabContextMenu(e, tab));
 
-      this.elTabsContainer.appendChild(btn);
+      hostContainer.appendChild(btn);
     }
 
     activeEl?.scrollIntoView({ inline: "nearest", block: "nearest" });
@@ -2234,10 +2404,29 @@ class LiteMarkApp {
         break;
       }
       case "file:close":
-        if (active) await this.closeTab(active.id);
+        if (active && !active.pinned) await this.closeTab(active.id);
         break;
       case "file:reopen":
         this.reopenLastClosedTab();
+        break;
+      case "file:toggle-pin":
+        if (active) {
+          this.store.togglePinTab(active.id);
+          this.renderTabBar();
+          if (this.compare.active) this.compare.populateSelects();
+          this.persistSession();
+        }
+        break;
+      case "file:copy-path":
+        if (active?.filePath) {
+          void navigator.clipboard?.writeText(active.filePath);
+        }
+        break;
+      case "file:copy-rel-path":
+        if (active?.filePath) {
+          const rel = this.ws.dir ? this.ws.getRelativePath(active.filePath) : active.filePath;
+          void navigator.clipboard?.writeText(rel);
+        }
         break;
       case "edit:undo":
         undo(this.editor.view);
@@ -2330,6 +2519,12 @@ class LiteMarkApp {
         break;
       case "app:settings":
         this.settingsModal.open();
+        break;
+      case "app:custom-css":
+        await this.openCustomCssFile();
+        break;
+      case "app:check-update":
+        await this.checkForUpdates(false);
         break;
 
       case "export:markdown":
@@ -3128,6 +3323,20 @@ class LiteMarkApp {
 
     this.elStatusCursor.addEventListener("click", () => {
       void this.executeCommand("edit:goto-line");
+    });
+
+    this.elStatusStats.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleStatsPopover();
+    });
+    document.addEventListener("click", (e) => {
+      if (
+        !this.elStatsPopover.classList.contains("hidden") &&
+        !this.elStatsPopover.contains(e.target as Node) &&
+        e.target !== this.elStatusStats
+      ) {
+        this.elStatsPopover.classList.add("hidden");
+      }
     });
 
     this.tocOutline.bindLightboxEvents();

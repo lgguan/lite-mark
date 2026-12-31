@@ -1268,6 +1268,33 @@ pub async fn move_to_trash(path: String, state: State<'_, AppState>) -> Result<(
     res
 }
 
+#[tauri::command]
+pub fn read_custom_css() -> Result<String, String> {
+    let path = resolve_data_dir().join("custom.css");
+    if !path.is_file() {
+        return Ok(String::new());
+    }
+    fs::read_to_string(&path).map_err(|e| format!("读取自定义样式失败: {e}"))
+}
+
+#[tauri::command]
+pub fn ensure_custom_css_file() -> Result<String, String> {
+    let dir = resolve_data_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
+    let path = dir.join("custom.css");
+    if !path.exists() {
+        let starter = r#"/* LiteMark Custom CSS (saved here and hot-reloaded on save)
+ * Examples:
+ * .markdown-body { line-height: 1.85; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+ * .markdown-body h1 { border-bottom: 2px solid var(--accent); }
+ * .cm-editor { font-family: "Cascadia Code", Consolas, monospace; }
+ */
+"#;
+        write_atomic(&path, starter.as_bytes()).map_err(|e| format!("创建 custom.css 失败: {e}"))?;
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
 pub(crate) fn is_image_ext(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())

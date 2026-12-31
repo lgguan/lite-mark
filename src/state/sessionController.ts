@@ -102,6 +102,7 @@ export class SessionController {
         filePath: t.filePath,
         viewMode: t.viewMode,
         scrollTop: t.scrollTop,
+        pinned: Boolean(t.pinned),
       }));
     saveSessionSnapshot({
       tabs,
@@ -147,6 +148,9 @@ export class SessionController {
           scrollTop: rec.scrollTop,
           skipActivate: true,
         });
+        if (opened && rec.pinned) {
+          opened.pinned = true;
+        }
         if (
           opened &&
           savedSession.activeFilePath &&

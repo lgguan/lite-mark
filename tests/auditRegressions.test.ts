@@ -48,6 +48,7 @@ import { sanitizeMermaidSvg } from "../src/ui/tocOutlineController";
 import { buildNewNotePath } from "../src/editor/noteLinks";
 import { resolveMarkdownImageSrc } from "../src/preview/previewRenderer";
 import { findMultiLineBlocks } from "../src/editor/livePreview";
+import { compareSemver, computeDocStats } from "../src/ui/updateChecker";
 
 function makeView(doc: string, readOnly = false, extraExts: any[] = []): EditorView {
   const host = document.createElement("div");
@@ -477,5 +478,44 @@ describe("Audit regressions: security, read-only, editor, scroll sync, and hot e
     view.dispatch({ selection: EditorSelection.cursor(codeLine.to) });
     expect(handleSmartEnter(view)).toBe(false);
     view.destroy();
+  });
+
+  it("supports pinned tab partitioning, detailed doc stats, and semver update comparison (v1.1.0)", () => {
+    const store = new TabStore();
+    const makeTab = (id: string) => ({
+      id,
+      title: `${id}.md`,
+      filePath: null,
+      savedContent: "",
+      isDirty: false,
+      encoding: "UTF-8",
+      lineEnding: "CRLF",
+      viewMode: "wysiwyg" as const,
+      editorState: EditorState.create({ doc: "" }),
+      externalModified: false,
+      scrollTop: 0,
+    });
+    store.addTab(makeTab("a"));
+    store.addTab(makeTab("b"));
+    store.addTab(makeTab("c"));
+    expect(store.togglePinTab("c")).toBe(true);
+    expect(store.tabs.map((t) => t.id)).toEqual(["c", "a", "b"]);
+    // Cross-partition drag is rejected
+    expect(store.reorderTab("c", "b", true)).toBe(false);
+    // Same-partition drag succeeds
+    expect(store.reorderTab("b", "a", false)).toBe(true);
+    expect(store.tabs.map((t) => t.id)).toEqual(["c", "b", "a"]);
+
+    const stats = computeDocStats("你好世界 Hello world\n\n第二段 test123");
+    expect(stats.cjkChars).toBe(7);
+    expect(stats.latinWords).toBe(3);
+    expect(stats.paragraphs).toBe(2);
+    expect(stats.lines).toBe(3);
+    expect(stats.readMinutes).toBe(1);
+
+    expect(compareSemver("v1.1.0", "1.0.0")).toBeGreaterThan(0);
+    expect(compareSemver("1.10.0", "1.2.0")).toBeGreaterThan(0);
+    expect(compareSemver("v1.1.0", "1.1.0")).toBe(0);
+    expect(compareSemver("1.0.9", "1.1.0")).toBeLessThan(0);
   });
 });

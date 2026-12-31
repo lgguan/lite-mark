@@ -48,30 +48,6 @@ export function computeLineDiff(leftText: string, rightText: string): CompareDif
     return { leftLines, rightLines, truncated: false };
   }
 
-  // Guard against quadratic DP explosion on huge diverging middle hunks
-  if (m * n > 2_500_000) {
-    for (let i = 0; i < m; i++) leftLines.set(prefix + i + 1, "mod");
-    for (let j = 0; j < n; j++) rightLines.set(prefix + j + 1, "mod");
-    return { leftLines, rightLines, truncated: true };
-  }
-
-  const cols = n + 1;
-  const dp = new Uint32Array((m + 1) * cols);
-  for (let i = m - 1; i >= 0; i--) {
-    const a = left[prefix + i];
-    const rowOff = i * cols;
-    const nextRowOff = (i + 1) * cols;
-    for (let j = n - 1; j >= 0; j--) {
-      if (a === right[prefix + j]) {
-        dp[rowOff + j] = dp[nextRowOff + j + 1] + 1;
-      } else {
-        const down = dp[nextRowOff + j];
-        const rightVal = dp[rowOff + j + 1];
-        dp[rowOff + j] = down >= rightVal ? down : rightVal;
-      }
-    }
-  }
-
   const flushHunk = (delStart: number, delCount: number, addStart: number, addCount: number) => {
     const paired = Math.min(delCount, addCount);
     for (let k = 0; k < delCount; k++) {
@@ -82,15 +58,81 @@ export function computeLineDiff(leftText: string, rightText: string): CompareDif
     }
   };
 
-  let i = 0;
-  let j = 0;
+  // Myers O((M + N) * D) diff — handles 5,000+ line documents without quadratic DP explosion.
+  const maxD = Math.min(m + n, 2500);
+  const offset = maxD;
+  const v = new Int32Array(2 * maxD + 1);
+  const trace: Int32Array[] = [];
+  let foundD = -1;
+
+  for (let d = 0; d <= maxD; d++) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x: number;
+      if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
+        x = v[offset + k + 1];
+      } else {
+        x = v[offset + k - 1] + 1;
+      }
+      let y = x - k;
+      while (x < m && y < n && left[prefix + x] === right[prefix + y]) {
+        x++;
+        y++;
+      }
+      v[offset + k] = x;
+      if (x >= m && y >= n) {
+        foundD = d;
+        break;
+      }
+    }
+    if (foundD !== -1) break;
+  }
+
+  if (foundD === -1) {
+    for (let i = 0; i < m; i++) leftLines.set(prefix + i + 1, "mod");
+    for (let j = 0; j < n; j++) rightLines.set(prefix + j + 1, "mod");
+    return { leftLines, rightLines, truncated: true };
+  }
+
+  // Backtrack Myers trace into edit ops (0 = equal, 1 = del from left, 2 = add from right)
+  type Op = { kind: 0 | 1 | 2; li: number; ri: number };
+  const ops: Op[] = [];
+  let x = m;
+  let y = n;
+  for (let d = foundD; d > 0; d--) {
+    const prev = trace[d];
+    const k = x - y;
+    const prevK =
+      k === -d || (k !== d && prev[offset + k - 1] < prev[offset + k + 1]) ? k + 1 : k - 1;
+    const prevX = prev[offset + prevK];
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) {
+      ops.push({ kind: 0, li: x - 1, ri: y - 1 });
+      x--;
+      y--;
+    }
+    if (x === prevX) {
+      ops.push({ kind: 2, li: x, ri: y - 1 });
+      y--;
+    } else {
+      ops.push({ kind: 1, li: x - 1, ri: y });
+      x--;
+    }
+  }
+  while (x > 0 && y > 0) {
+    ops.push({ kind: 0, li: x - 1, ri: y - 1 });
+    x--;
+    y--;
+  }
+  ops.reverse();
+
   let delStart = -1;
   let delCount = 0;
   let addStart = -1;
   let addCount = 0;
 
-  while (i < m && j < n) {
-    if (left[prefix + i] === right[prefix + j]) {
+  for (const op of ops) {
+    if (op.kind === 0) {
       if (delCount > 0 || addCount > 0) {
         flushHunk(delStart, delCount, addStart, addCount);
         delStart = -1;
@@ -98,27 +140,13 @@ export function computeLineDiff(leftText: string, rightText: string): CompareDif
         addStart = -1;
         addCount = 0;
       }
-      i++;
-      j++;
-    } else if (dp[(i + 1) * cols + j] >= dp[i * cols + j + 1]) {
-      if (delStart === -1) delStart = i;
+    } else if (op.kind === 1) {
+      if (delStart === -1) delStart = op.li;
       delCount++;
-      i++;
     } else {
-      if (addStart === -1) addStart = j;
+      if (addStart === -1) addStart = op.ri;
       addCount++;
-      j++;
     }
-  }
-  while (i < m) {
-    if (delStart === -1) delStart = i;
-    delCount++;
-    i++;
-  }
-  while (j < n) {
-    if (addStart === -1) addStart = j;
-    addCount++;
-    j++;
   }
   if (delCount > 0 || addCount > 0) {
     flushHunk(delStart, delCount, addStart, addCount);
