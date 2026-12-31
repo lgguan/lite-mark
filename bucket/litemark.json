@@ -1,12 +1,12 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Lightweight native Windows Markdown editor, previewer, and offline exporter (Tauri 2 + CodeMirror 6)",
   "homepage": "https://github.com/lgguan/lite-mark",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/lgguan/lite-mark/releases/download/v1.5.0/LiteMark_1.5.0_x64-portable.zip",
-      "hash": "8aa7d492663600ab31a14917af794753a4ab9f96a04793f1db826b597f61a874"
+      "url": "https://github.com/lgguan/lite-mark/releases/download/v1.5.1/LiteMark_1.5.1_x64-portable.zip",
+      "hash": "8054cb11088b68b5d10f6ed52b2f98f71270f68d379c3d3e3a321ebcce943586"
     }
   },
   "bin": [
@@ -20,6 +20,35 @@
     ]
   ],
   "persist": "data",
+  "post_install": [
+    "$regPath = Join-Path $dir 'install-context.reg'",
+    "if (Test-Path $regPath) {",
+    "    $currentExe = (Join-Path (Split-Path $dir -Parent) 'current\\litemark.exe').Replace('\\', '\\\\')",
+    "    (Get-Content $regPath -Raw).Replace('{{EXE_PATH}}', $currentExe) | Set-Content $regPath -Encoding Unicode",
+    "    & reg.exe import $regPath 2>&1 | Out-Null",
+    "    if ($LASTEXITCODE -eq 0) {",
+    "        Write-Host 'LiteMark file associations and Explorer context menu registered.' -ForegroundColor Green",
+    "    } else {",
+    "        Write-Host \"Auto-import of install-context.reg failed. Please run manually: reg import `\"$regPath`\"\" -ForegroundColor Yellow",
+    "    }",
+    "}"
+  ],
+  "pre_uninstall": [
+    "if ($cmd -eq 'uninstall') {",
+    "    $unregPath = Join-Path $dir 'uninstall-context.reg'",
+    "    if (Test-Path $unregPath) {",
+    "        & reg.exe import $unregPath 2>&1 | Out-Null",
+    "    }",
+    "}"
+  ],
+  "notes": [
+    "LiteMark automatically imports HKCU file associations & Explorer context menus via:",
+    "  $dir\\install-context.reg",
+    "If auto-import failed or you want to re-apply manually, run:",
+    "  reg import \"$dir\\install-context.reg\"",
+    "To remove context menus manually without uninstalling, run:",
+    "  reg import \"$dir\\uninstall-context.reg\""
+  ],
   "checkver": {
     "github": "https://github.com/lgguan/lite-mark"
   },
