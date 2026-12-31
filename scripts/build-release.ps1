@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Build LiteMark release binaries, NSIS installer, and Portable ZIP bundle.
 .DESCRIPTION
@@ -58,12 +58,130 @@ try {
     Copy-Item -Path $releaseExe -Destination (Join-Path $stageDir "lm.exe") -Force
     Set-Content -Path (Join-Path $stageDir "portable.marker") -Value "LiteMark Portable Mode" -Encoding UTF8
 
+    $installReg = @"
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\Classes\LiteMark.Markdown]
+@="Markdown Document (LiteMark)"
+"FriendlyTypeName"="Markdown Document"
+
+[HKEY_CURRENT_USER\Software\Classes\LiteMark.Markdown\DefaultIcon]
+@="{{EXE_PATH}},0"
+
+[HKEY_CURRENT_USER\Software\Classes\LiteMark.Markdown\shell\open]
+"FriendlyAppName"="LiteMark"
+
+[HKEY_CURRENT_USER\Software\Classes\LiteMark.Markdown\shell\open\command]
+@="\"{{EXE_PATH}}\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\litemark.exe]
+"FriendlyAppName"="LiteMark"
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\litemark.exe\DefaultIcon]
+@="{{EXE_PATH}},0"
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\litemark.exe\SupportedTypes]
+".md"=""
+".markdown"=""
+".mdown"=""
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\litemark.exe\shell\open\command]
+@="\"{{EXE_PATH}}\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\.md\OpenWithProgids]
+"LiteMark.Markdown"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.markdown\OpenWithProgids]
+"LiteMark.Markdown"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.mdown\OpenWithProgids]
+"LiteMark.Markdown"=""
+
+[HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.md\shell\LiteMark]
+@="使用 LiteMark 打开"
+"Icon"="{{EXE_PATH}},0"
+
+[HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.md\shell\LiteMark\command]
+@="\"{{EXE_PATH}}\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.markdown\shell\LiteMark]
+@="使用 LiteMark 打开"
+"Icon"="{{EXE_PATH}},0"
+
+[HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.markdown\shell\LiteMark\command]
+@="\"{{EXE_PATH}}\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.mdown\shell\LiteMark]
+@="使用 LiteMark 打开"
+"Icon"="{{EXE_PATH}},0"
+
+[HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.mdown\shell\LiteMark\command]
+@="\"{{EXE_PATH}}\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\LiteMark]
+@="用 LiteMark 打开工作区"
+"Icon"="{{EXE_PATH}},0"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\LiteMark\command]
+@="\"{{EXE_PATH}}\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\LiteMark]
+@="用 LiteMark 打开工作区"
+"Icon"="{{EXE_PATH}},0"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\LiteMark\command]
+@="\"{{EXE_PATH}}\" \"%V\""
+
+[HKEY_CURRENT_USER\Software\LiteMark\Capabilities]
+"ApplicationName"="LiteMark"
+"ApplicationDescription"="Lightweight Windows Markdown Editor, Previewer & Exporter"
+
+[HKEY_CURRENT_USER\Software\LiteMark\Capabilities\FileAssociations]
+".md"="LiteMark.Markdown"
+".markdown"="LiteMark.Markdown"
+".mdown"="LiteMark.Markdown"
+
+[HKEY_CURRENT_USER\Software\RegisteredApplications]
+"LiteMark"="Software\\LiteMark\\Capabilities"
+"@
+    # UTF-16 LE with BOM is required by regedit.exe / reg.exe for non-ASCII menu labels
+    Set-Content -Path (Join-Path $stageDir "install-context.reg") -Value $installReg -Encoding Unicode
+
+    $uninstallReg = @"
+Windows Registry Editor Version 5.00
+
+[-HKEY_CURRENT_USER\Software\Classes\LiteMark.Markdown]
+[-HKEY_CURRENT_USER\Software\Classes\Applications\litemark.exe]
+[-HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.md\shell\LiteMark]
+[-HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.markdown\shell\LiteMark]
+[-HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.mdown\shell\LiteMark]
+[-HKEY_CURRENT_USER\Software\Classes\Directory\shell\LiteMark]
+[-HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\LiteMark]
+[-HKEY_CURRENT_USER\Software\LiteMark]
+
+[HKEY_CURRENT_USER\Software\Classes\.md\OpenWithProgids]
+"LiteMark.Markdown"=-
+
+[HKEY_CURRENT_USER\Software\Classes\.markdown\OpenWithProgids]
+"LiteMark.Markdown"=-
+
+[HKEY_CURRENT_USER\Software\Classes\.mdown\OpenWithProgids]
+"LiteMark.Markdown"=-
+
+[HKEY_CURRENT_USER\Software\RegisteredApplications]
+"LiteMark"=-
+"@
+    Set-Content -Path (Join-Path $stageDir "uninstall-context.reg") -Value $uninstallReg -Encoding Unicode
+
     $portableNote = @"
 LiteMark v$version (Portable Edition)
 ====================================
 1. Double-click litemark.exe to launch without installation or admin privileges.
 2. Because portable.marker is present, drafts and window state stay inside the local .\data\ folder.
 3. Optional CLI usage: add this folder to User PATH, then run ``lm README.md`` or ``lm .``.
+4. Optional shell integration: Scoop installs automatically patch and import install-context.reg;
+   for manual portable use, replace {{EXE_PATH}} in install-context.reg (with \\) and double-click it,
+   or double-click uninstall-context.reg to remove all HKCU entries.
 "@
     Set-Content -Path (Join-Path $stageDir "README-PORTABLE.txt") -Value $portableNote -Encoding UTF8
 

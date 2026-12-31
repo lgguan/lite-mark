@@ -1,6 +1,6 @@
 [package]
 name = "litemark"
-version = "1.5.0"
+version = "1.5.1"
 description = "Lightweight Windows Markdown Editor, Previewer & Exporter"
 authors = ["LiteMark Contributors"]
 edition = "2021"
