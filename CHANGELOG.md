@@ -2,6 +2,11 @@
 
 All notable changes to **LiteMark** are documented in this file.
 
+## [1.5.1] - 2026-12-31
+
+### Added
+- **Scoop Context Menu & File Association `.reg` Integration**: Bundled UTF-16 LE `install-context.reg` and `uninstall-context.reg` into the Portable ZIP; Scoop `post_install` automatically patches `current\litemark.exe` and runs `reg import` (falling back to a manual command prompt if blocked), and `pre_uninstall` cleans all HKCU keys on uninstall.
+
 ## [1.5.0] - 2026-12-31
 
 ### Added

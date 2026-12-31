@@ -111,11 +111,13 @@ describe("v1.5.0 Smart Ordered List Renumbering", () => {
 });
 
 describe("v1.5.0 Scoop Bucket Manifest", () => {
-  it("contains valid JSON with bin shims, data persistence, and checkver/autoupdate", () => {
-    expect(scoopManifest.version).toBe("1.5.0");
+  it("contains valid JSON with bin shims, data persistence, .reg hooks, and checkver/autoupdate", () => {
+    expect(scoopManifest.version).toBe("1.5.1");
     expect(scoopManifest.bin).toEqual(["litemark.exe", "lm.exe"]);
     expect(scoopManifest.persist).toBe("data");
-    expect(scoopManifest.architecture["64bit"].url).toContain("LiteMark_1.5.0_x64-portable.zip");
+    expect(scoopManifest.architecture["64bit"].url).toContain("LiteMark_1.5.1_x64-portable.zip");
+    expect(scoopManifest.post_install.join("\n")).toContain("install-context.reg");
+    expect(scoopManifest.pre_uninstall.join("\n")).toContain("uninstall-context.reg");
     expect(scoopManifest.checkver.github).toBe("https://github.com/lgguan/lite-mark");
     expect(scoopManifest.autoupdate.architecture["64bit"].url).toContain("$version");
   });
